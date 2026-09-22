@@ -1,3 +1,10 @@
+> [!IMPORTANT]
+> **This project has moved to [Brokk Town](https://github.com/BrokkAi/brokk-town).**
+> Continue development in [`bots/repo-bot`](https://github.com/BrokkAi/brokk-town/tree/master/bots/repo-bot), which remains a standalone project.
+> File new issues and continue discussions in [Brokk Town issues](https://github.com/BrokkAi/brokk-town/issues).
+> Open issues and their discussion history have been copied; see the [issue mapping](https://github.com/BrokkAi/brokk-town/blob/master/docs/imported-bot-issues.md).
+> This repository is archived and retained for historical source, issues, and releases.
+
 # Brokk Repo Bot
 
 `brp` is the repository observer for Brokk Town, and the house that keeps the
