@@ -21,6 +21,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/BrokkAi/repo-bot/internal/botapi"
 	"github.com/BrokkAi/repo-bot/internal/botapi/botserver"
 	repobot "github.com/BrokkAi/repo-bot/internal/repobot"
 )
@@ -55,7 +56,7 @@ func watch(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	repo := fs.String("repo", "", "repository to work on, as owner/name (needs no configuration file)")
 	dataHome := fs.String("data", "", "directory for the checkout and state (default $REPO_BOT_DATA or ~/.local/share/repo-bot)")
 	branch := fs.String("branch", "", "branch to cover (default: the repository's default branch)")
-	verify := fs.String("verify", "", "command that must pass before a repair is published, run by a shell")
+	verify := fs.String("verify", "", "command that must pass before a repair is published (quoted arguments are split; no shell expansion)")
 	allowUnverified := fs.Bool("allow-unverified", false, "publish repairs without a verification command")
 	once := fs.Bool("once", false, "observe once and exit")
 	level := fs.String("log-level", "info", "least severe record to log: debug, info, warn or error")
@@ -67,7 +68,7 @@ func watch(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	if *showVersion {
-		fmt.Fprintln(stdout, version)
+		fmt.Fprintln(stdout, botapi.BuildVersion(version))
 		return nil
 	}
 	if fs.NArg() > 0 {
@@ -85,8 +86,8 @@ func watch(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	return repobot.Watch(ctx, cfg, log, *once)
 }
 
-// watchConfig assembles a configuration from a file, from a repository name, or
-// from both, where the flags override the file.
+// watchConfig assembles a configuration from a file or from a repository name.
+// --branch, --verify and --allow-unverified override either source.
 func watchConfig(ctx context.Context, file, repo, dataHome, branch, verify string, allowUnverified bool) (repobot.Config, error) {
 	var cfg repobot.Config
 	switch {
@@ -104,7 +105,7 @@ func watchConfig(ctx context.Context, file, repo, dataHome, branch, verify strin
 				return cfg, err
 			}
 		}
-		quick, err := repobot.QuickConfig(ctx, repo, home)
+		quick, err := repobot.QuickConfigBranch(ctx, repo, home, branch)
 		if err != nil {
 			return cfg, err
 		}

@@ -33,7 +33,9 @@ func jobConfig(job botapi.Job) Config {
 	cfg.StateDirectory = job.StateDirectory
 	cfg.Agent = job.Launch
 	cfg.GitHub.Repo = job.Repo
-	cfg.GitHub.Host = job.Host
+	if job.Host != "" {
+		cfg.GitHub.Host = job.Host
+	}
 	cfg.Verify = job.Verify
 	applyPolicy(&cfg, job.Policy)
 	return cfg

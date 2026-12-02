@@ -30,6 +30,10 @@ func Run(ctx context.Context, cfg Config, request Request, agent Agent, log *slo
 	if err != nil {
 		return Result{}, err
 	}
+	// Resolution can expose an overlap that the literal paths did not.
+	if err := cfg.validate(true); err != nil {
+		return Result{}, err
+	}
 	if log == nil {
 		log = slog.Default()
 	}

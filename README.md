@@ -235,7 +235,7 @@ costs more.
 | `verify` | Command that must pass before a repair is published. Required unless the configuration launches no agent. |
 | `allow_unverified` | Publish a repair with no `verify`. Off by default; for repositories with no meaningful check. |
 | `dry_run` | Commit a repair locally without publishing it. |
-| `release` | The release duty; absent or disabled, nothing is ever published. |
+| `release` | The release duty; absent or disabled, no release is ever published (branch repairs still are). |
 
 The `release` block:
 

@@ -104,6 +104,11 @@ func ReadConfig(filename string) (Config, error) {
 	if err != nil {
 		return cfg, err
 	}
+	// A relative filesystem remote in a configuration file is relative to that
+	// file, not to whatever directory the daemon happens to start in.
+	if cfg.Remote != "" && !strings.HasPrefix(cfg.Remote, "-") && !isRemoteURL(cfg.Remote) && !filepath.IsAbs(cfg.Remote) {
+		cfg.Remote = filepath.Join(base, cfg.Remote)
+	}
 	for _, path := range []*string{&cfg.Directory, &cfg.StateDirectory} {
 		if !filepath.IsAbs(*path) {
 			*path = filepath.Join(base, *path)

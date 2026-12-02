@@ -137,3 +137,31 @@ func Retry(cfg Config) error {
 	s.Job.RetryAt = time.Time{}
 	return writeState(cfg, s)
 }
+
+// RetryForRepair clears the attempt budget and requires a fresh preparation.
+// A repair publishes a new commit, so the saved plan (and any build checks tied
+// to it) is stale: resuming publication of the old plan would ignore the repair.
+// The plan and candidate are kept as recovery context for the preparation
+// session, which may still reconcile an earlier partial publication.
+func RetryForRepair(cfg Config) error {
+	unlock, err := lockConfig(cfg)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	s, err := ReadState(cfg)
+	if err != nil {
+		return err
+	}
+	if s == nil || s.Job == nil {
+		return errors.New("no pending release")
+	}
+	s.Job.Tries = 0
+	s.Job.RetryAt = time.Time{}
+	s.Job.Phase = "preflight"
+	s.Job.NeedsPreparation = true
+	s.Job.BuildChecks = nil
+	s.Job.ValidatedAt = time.Time{}
+	s.Job.Interruption = ""
+	return writeState(cfg, s)
+}

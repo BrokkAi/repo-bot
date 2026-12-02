@@ -77,3 +77,18 @@ func TestTriggerIgnoreMatching(t *testing.T) {
 		t.Error("empty policy ignored a path")
 	}
 }
+
+func TestRelativeFilesystemRemoteIsRelativeToTheConfigFile(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(file, []byte(`{"remote":"repo.git"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := ReadConfig(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(dir, "repo.git"); cfg.Remote != want {
+		t.Fatalf("remote = %q, want %q", cfg.Remote, want)
+	}
+}

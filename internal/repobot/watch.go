@@ -25,6 +25,11 @@ func Watch(ctx context.Context, cfg Config, log *slog.Logger, once bool) error {
 	if err != nil {
 		return err
 	}
+	// Resolution can expose an overlap that the literal paths did not (two
+	// spellings of the same directory, or a symlink), so validate again.
+	if err := cfg.Validate(); err != nil {
+		return err
+	}
 	unlock, err := lockWatch(cfg)
 	if err != nil {
 		return err

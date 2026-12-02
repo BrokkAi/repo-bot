@@ -202,12 +202,19 @@ func (c Config) GitHubRepo() string {
 	return ""
 }
 
-// resolved canonicalizes the workspace paths. Git reports the real path of a
-// checkout, so a directory reached through a symlink must be resolved before it
-// is compared with one, or every managed clone looks foreign.
+// resolved makes the workspace paths absolute and canonical. Git reports an
+// absolute real path for a checkout, so a relative or symlinked directory must
+// be resolved before it is compared with one, or every managed clone looks
+// foreign (and a relative --data path would break the first repair).
 func (c Config) resolved() (Config, error) {
 	var err error
+	if c.Directory, err = filepath.Abs(c.Directory); err != nil {
+		return c, err
+	}
 	if c.Directory, err = canonical(c.Directory); err != nil {
+		return c, err
+	}
+	if c.StateDirectory, err = filepath.Abs(c.StateDirectory); err != nil {
 		return c, err
 	}
 	c.StateDirectory, err = canonical(c.StateDirectory)
@@ -270,7 +277,7 @@ func (c Config) validate(allowDefaultBranch bool) error {
 		}
 	}
 	if c.Timeout <= 0 || c.Poll <= 0 || c.MaxRepairs < 1 || c.MaxRepairs > 25 {
-		return errors.New("durations must be positive and max_repairs must be between 1 and 10")
+		return errors.New("durations must be positive and max_repairs must be between 1 and 25")
 	}
 	return nil
 }

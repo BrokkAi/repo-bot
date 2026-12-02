@@ -97,7 +97,9 @@ type releaseDuty struct {
 	// repair publishes a fix for the reported failure, or an empty commit when
 	// it changed nothing.
 	repair func(context.Context, Config, *slog.Logger) (string, error)
-	// reset clears the engine's spent attempt budget.
+	// reset clears the engine's spent attempt budget. A repair published a new
+	// commit, so the next check must prepare again instead of resuming the
+	// stale plan it was going to publish before the repair.
 	reset func(releasebot.Config) error
 }
 
@@ -111,7 +113,7 @@ func (d releaseDuty) withDefaults() releaseDuty {
 		d.repair = repairFailedRelease
 	}
 	if d.reset == nil {
-		d.reset = releasebot.Retry
+		d.reset = releasebot.RetryForRepair
 	}
 	return d
 }

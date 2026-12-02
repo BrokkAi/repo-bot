@@ -117,3 +117,27 @@ func TestAPublishingConfigurationMustNameItsVerification(t *testing.T) {
 		t.Fatalf("allow_unverified must permit publishing: %v", err)
 	}
 }
+
+func TestQuickConfigBranchNeedsNoGitHubRequest(t *testing.T) {
+	// Any gh invocation fails: naming the branch must not require the API.
+	fakeGitHub(t, map[string]string{})
+	home := t.TempDir()
+	cfg, err := QuickConfigBranch(context.Background(), "acme/orchard", home, "release/1.x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Branch != "release/1.x" {
+		t.Fatalf("branch = %q", cfg.Branch)
+	}
+	if _, err := QuickConfigBranch(context.Background(), "acme/orchard", home, "bad branch"); err == nil {
+		t.Fatal("an invalid explicit branch was accepted")
+	}
+}
+
+func TestDataHomeRejectsRelativeXDGDirectory(t *testing.T) {
+	t.Setenv("REPO_BOT_DATA", "")
+	t.Setenv("XDG_DATA_HOME", "relative/data")
+	if _, err := DataHome(); err == nil {
+		t.Fatal("a relative XDG_DATA_HOME was accepted")
+	}
+}

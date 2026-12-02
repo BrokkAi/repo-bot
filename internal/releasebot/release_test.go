@@ -582,3 +582,35 @@ func TestRepeatedVerificationFailureRequestsPreparationRepair(t *testing.T) {
 		t.Fatal("preparation lost the verification failure as repair context")
 	}
 }
+
+func TestRetryForRepairForcesAFreshPreparation(t *testing.T) {
+	f := newFixture(t)
+	cfg := f.engine.config
+	s := &State{Format: 1, Remote: cfg.Remote, Branch: cfg.Branch, Directory: cfg.Directory,
+		Job: &Job{
+			Target: f.head, Phase: "publish", Tries: cfg.Attempts, Failure: "publisher failed",
+			Plan: f.plan(), BuildChecks: map[string]bool{"cached": true},
+		}}
+	if err := writeState(cfg, s); err != nil {
+		t.Fatal(err)
+	}
+	if err := RetryForRepair(cfg); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ReadState(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Job == nil {
+		t.Fatal("repair retry cleared the pending job")
+	}
+	if got.Job.Tries != 0 || !got.Job.RetryAt.IsZero() || got.Job.Phase != "preflight" {
+		t.Fatalf("attempt budget was not reset: %+v", got.Job)
+	}
+	if !got.Job.NeedsPreparation || len(got.Job.BuildChecks) != 0 || !got.Job.ValidatedAt.IsZero() {
+		t.Fatalf("stale plan would be resumed after the repair: %+v", got.Job)
+	}
+	if got.Job.Plan == nil || got.Job.Failure != "publisher failed" {
+		t.Fatalf("repair context was lost: %+v", got.Job)
+	}
+}

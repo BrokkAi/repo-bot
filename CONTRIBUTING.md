@@ -36,12 +36,14 @@ where no credentials are available.
 
 ## Working on the agent
 
-The bot runs an ACP agent for exactly one duty: repairing a failing branch. The
-repair prompt in `internal/repobot/prompt.go` tells the agent that a check, test
-or assertion may never be disabled, skipped, weakened or deleted to reach green,
-and that publishing is the bot's own step. Prompts are part of the product's
-safety story; changes to them deserve a test in `prompt_test.go` and a note in
-the pull request explaining what an agent could now do that it could not before.
+The bot runs an ACP agent for two duties: repairing a failing branch, and
+driving a release through preparation, preflight, publication and verification.
+The repair prompt in `internal/repobot/prompt.go` and the release skills in
+`internal/releasebot/skills/` tell the agent that a check, test or assertion may
+never be disabled, skipped, weakened or deleted to reach green, and that
+publishing is the bot's own step. Prompts are part of the product's safety
+story; changes to them deserve a test and a note in the pull request explaining
+what an agent could now do that it could not before.
 
 ## Licensing and dependencies
 

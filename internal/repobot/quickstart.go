@@ -19,6 +19,20 @@ import (
 // two repositories never share one. What it cannot infer is the command that
 // proves a repair is good, so the caller supplies it.
 func QuickConfig(ctx context.Context, repo, dataHome string) (Config, error) {
+	return quickConfig(ctx, repo, dataHome, "")
+}
+
+// QuickConfigBranch is QuickConfig with the branch already named, so a
+// standalone watch can configure itself without a GitHub request when the
+// operator supplied --branch.
+func QuickConfigBranch(ctx context.Context, repo, dataHome, branch string) (Config, error) {
+	return quickConfig(ctx, repo, dataHome, branch)
+}
+
+// quickConfig is QuickConfig with an optional branch. When the operator names
+// the branch there is no reason to ask GitHub for the repository default (and
+// no reason a read-only configuration needs GitHub access at all).
+func quickConfig(ctx context.Context, repo, dataHome, branch string) (Config, error) {
 	repo = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(repo), ".git"))
 	if !slug.MatchString(repo) || strings.Contains(repo, "..") {
 		return Config{}, fmt.Errorf("repository must be owner/name, got %q", repo)
@@ -35,9 +49,16 @@ func QuickConfig(ctx context.Context, repo, dataHome string) (Config, error) {
 	base := filepath.Join(dataHome, strings.ReplaceAll(repo, "/", string(filepath.Separator)))
 	cfg.Directory = filepath.Join(base, "checkout")
 	cfg.StateDirectory = filepath.Join(base, "state")
-	branch, err := defaultBranch(ctx, cfg)
-	if err != nil {
-		return Config{}, err
+	if branch != "" {
+		if !validBranch(branch) {
+			return Config{}, fmt.Errorf("invalid branch %q", branch)
+		}
+	} else {
+		var err error
+		branch, err = defaultBranch(ctx, cfg)
+		if err != nil {
+			return Config{}, err
+		}
 	}
 	cfg.Branch = branch
 	return cfg, nil
@@ -67,6 +88,9 @@ func DataHome() (string, error) {
 		return dir, nil
 	}
 	if dir := os.Getenv("XDG_DATA_HOME"); dir != "" {
+		if !filepath.IsAbs(dir) {
+			return "", errors.New("XDG_DATA_HOME must be absolute")
+		}
 		return filepath.Join(dir, "repo-bot"), nil
 	}
 	home, err := os.UserHomeDir()

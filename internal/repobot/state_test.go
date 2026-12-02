@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func workspace(t *testing.T) Config {
@@ -123,5 +124,13 @@ func TestStateRejectsUnknownFields(t *testing.T) {
 	}
 	if _, err := ReadState(cfg); err == nil {
 		t.Fatal("unknown state fields must be refused rather than ignored")
+	}
+}
+
+func TestTruncateKeepsUTF8Valid(t *testing.T) {
+	value := strings.Repeat("界", 2000)
+	got := truncate(value, 2000)
+	if len(got) > 2000+len("\n… truncated") || !utf8.ValidString(got) || !strings.HasSuffix(got, "truncated") {
+		t.Fatalf("truncate produced %d bytes, valid=%v", len(got), utf8.ValidString(got))
 	}
 }

@@ -1,13 +1,16 @@
 # Releasing Repo Bot
 
-## Current state
+## Automation
 
-There is no release automation in this repository yet. `make build` produces
-`bin/repo-bot`, and that is the whole story today. CI checks formatting, tests,
-vet and the build; it publishes nothing.
+Pushing a tag that starts with `v` runs `.github/workflows/release.yml`. It
+builds `repo-bot-linux-amd64`, `repo-bot-linux-arm64`, `SHA256SUMS`, `LICENSE`
+and `NOTICE`; builds and pushes the multi-architecture image to
+`ghcr.io/brokkai/repo-bot`; and publishes the GitHub release with those assets.
+A manual run of the workflow publishes the container image only, under the tag
+`edge`, so the pipeline can be checked without cutting a version.
 
-This page describes the intended procedure so the first tag is not improvised,
-and it is updated in the same change that adds the automation.
+CI is separate: `.github/workflows/ci.yml` checks formatting, race tests, vet and
+the build, and publishes nothing. Tag a commit only after that run is green.
 
 ## Version identity
 
@@ -68,8 +71,9 @@ make build
 ./bin/repo-bot --help
 ```
 
-The binary refuses to start without a data root and a bearer token; a startup
-error naming one of those is a healthy binary, not a broken build.
+Server mode refuses to start without a data root and a bearer token; a startup
+error naming one of those is a healthy binary, not a broken build. `watch` needs
+neither, but it does need a repository and a verification command.
 
 ## Interface compatibility
 

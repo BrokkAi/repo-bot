@@ -20,8 +20,13 @@ func handle(ctx context.Context, job botapi.Job) (botapi.Result, error) {
 	cfg.StateDirectory = job.StateDirectory
 	cfg.Agent = job.Launch
 	cfg.GitHub.Repo = job.Repo
-	cfg.GitHub.Host = job.Host
+	if job.Host != "" {
+		cfg.GitHub.Host = job.Host
+	}
 	cfg.Verify = job.Verify
+	// A dry run must never publish, including in server mode where the
+	// request, not a configuration file, carries the flag.
+	cfg.DryRun = job.DryRun
 	if policy := job.Policy; policy != nil {
 		if policy.Limit > 0 {
 			cfg.MaxRepairs = policy.Limit

@@ -34,5 +34,6 @@ the one branch it covers.
 - The repair prompt forbids weakening checks, tests or CI configuration. That is
   an instruction to a model, not a sandbox: the operator's `verify` command and
   branch protection are the enforcement.
-- Worker logs are scrubbed of known token shapes, but do not rely on that. Never
-  put secrets in configuration, prompts, or test fixtures.
+- Logs, prompts and agent transcripts are not a safe place for secrets: they may
+  reach stderr in standalone watch mode or cross the bot contract as events.
+  Never put tokens or other credentials in configuration, prompts or fixtures.

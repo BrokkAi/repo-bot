@@ -1,31 +1,31 @@
-# Repo Bot
+# repobot
 
-Observe a repository, and keep the branch it covers healthy.
-
-`repo-bot` is a Go package of the
-[Brokk Town](https://github.com/BrokkAi/brokk-town) module. Repo Bot runs the
-**Repository** stage (role key `repo`), and runs as its own binary,
-`repo-bot` (`cmd/repo-bot`), which Town reaches over the network. It ships in
-the same release as `bt` and as the `ghcr.io/brokkai/brokk-town/repo-bot`
-image. See
-[../../docs/bots.md](../../docs/bots.md).
+Observe one GitHub repository, keep the branch it covers healthy, and (when
+enabled) ship releases from it. This package is the implementation behind the
+`repo-bot` binary; see the [root README](../../README.md) for installation and
+the product overview.
 
 ## What it does
 
-One run has two duties.
+One run has three duties.
 
-**inventory** — a complete observation of the repository: the branch this
-repository covers, its exact head, every issue, pull request and release, the
-commits the branch gained since Town last looked, and proof of which
-commits a published release already contains. Town applies that inventory
-to its own task graph; this bot never interprets Town's state.
+**inventory** — a complete observation of the repository: the branch this bot
+covers, its exact head, every issue, pull request and release, the commits the
+branch gained since the last observation, and proof of which commits a published
+release already contains.
 
 A partial inventory is never reported as a whole one. A paginated read that
-cannot be completed is an error, because Town would otherwise treat what is
+cannot be completed is an error, because a caller would otherwise treat what is
 missing as deleted.
 
 **branch health** — read the checks GitHub reports on the branch head and, when
-they are failing, repair the branch with one agent attempt and publish the fix.
+they are failing, repair the branch with one agent attempt in a private worktree
+and publish the fix only when the operator's `verify` command passes.
+
+**release** — when `release.enabled` is set, drive the unreleased range through
+prepare, preflight, publish and independent verify. A release that exhausts its
+attempt budget can repair the cause on the branch and retry; see the root
+README.
 
 ## Repairing a failing branch
 
@@ -52,8 +52,9 @@ accordingly; this bot does not open a pull request instead.
 
 ## Configuration
 
-Town fills this configuration from the repository's agent profile and the
-Repo Bot's policy. The package's own fields are:
+The standalone `watch` command builds this configuration from a file or from
+`--repo owner/name`, then `--branch`, `--verify` and `--allow-unverified`
+override it. The package's own fields are:
 
 | Field | Meaning |
 | --- | --- |
@@ -62,19 +63,19 @@ Repo Bot's policy. The package's own fields are:
 | `agent` | ACP command, environment, model and effort. |
 | `github.host`, `github.repo` | Enterprise host, or a local mirror's GitHub repository. |
 | `timeout`, `poll` | Attempt budget and observation interval. |
-| `max_repairs` | Agent attempts allowed per failing revision (1–10). |
-| `verify` | Operator command that must pass before a repair is published. |
+| `max_repairs` | Agent attempts allowed per failing revision (1–25, default 10). |
+| `verify` | Operator command that must pass before a repair is published. Required when the configuration can launch an agent. |
+| `allow_unverified` | Publish repairs without `verify`; off by default. |
 | `dry_run` | Commit a repair locally without publishing it. |
+| `release` | The release duty and its cadence, attempts and escalation budget. |
 
-Town's policy mapping is `limit` → `max_repairs` and `verify`. Defaults:
-a 1-hour attempt budget, observation every 15 minutes, and at most 3 repair
-attempts per revision. Repo Bot holds an agent slot only while repairing;
-inventory runs without one.
+Defaults: a 1-hour attempt budget, observation every 15 minutes, and at most 10
+repair attempts per revision.
 
 ## Development
 
 ```sh
-go test -race ./bots/repo-bot/...
+go test -race ./...
 go vet ./...
 ```
 
@@ -83,4 +84,4 @@ run a paid model or push to a live repository.
 
 ## License
 
-Apache-2.0. See [LICENSE](../../LICENSE) and [NOTICE](../../NOTICE).
+MIT. See [LICENSE](../../LICENSE) and [NOTICE](../../NOTICE).
