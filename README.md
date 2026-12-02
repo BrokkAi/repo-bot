@@ -98,5 +98,6 @@ delivers. The upstream `release-bot` package is the reference for that work.
 
 ## License
 
-Apache-2.0. Derived from Brokk Town; see [LICENSE](LICENSE) and
-[NOTICE](NOTICE).
+MIT. See [LICENSE](LICENSE) and [NOTICE](NOTICE) for origin and third-party
+attribution. This bot began as the standalone `BrokkAi/repo-bot`, was developed
+inside Brokk Town, and now continues here.
