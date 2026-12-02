@@ -156,6 +156,7 @@ type Result struct {
 	Bulletin       *Bulletin         `json:"bulletin,omitempty"`
 	Inventory      *Inventory        `json:"inventory,omitempty"`
 	Health         *BranchHealth     `json:"health,omitempty"`
+	Release        *ReleaseReport    `json:"release,omitempty"`
 	Usage          *Usage            `json:"usage,omitempty"`
 	CostUSD        *float64          `json:"cost_usd,omitempty"`
 	// Transcripts are the agent session transcripts this run wrote.

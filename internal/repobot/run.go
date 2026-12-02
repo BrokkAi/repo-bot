@@ -63,7 +63,12 @@ func Run(ctx context.Context, cfg Config, request Request, agent Agent, log *slo
 		// rather than lost with the error.
 		return Result{Inventory: &inventory}, err
 	}
-	return Result{Inventory: &inventory, Health: health}, nil
+	result := Result{Inventory: &inventory, Health: health}
+	// The release duty runs last and on the resolved branch, so a repair this
+	// run published is a candidate for the release rather than a stale head.
+	// Its failure is reported alongside the observation, not instead of it.
+	result.Release, err = shipRelease(ctx, cfg, log)
+	return result, err
 }
 
 // ancestryCandidates is every revision whose release state this run can settle:

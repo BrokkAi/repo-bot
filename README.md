@@ -11,7 +11,7 @@ releases without the upstream module.
 
 ## What it does
 
-One run has two duties.
+One run has three duties.
 
 **inventory** — a complete observation of the repository: the branch this
 repository covers, its exact head, every issue, pull request and release, the
@@ -24,6 +24,11 @@ is missing as deleted.
 
 **branch health** — read the checks GitHub reports on the branch head and, when
 they are failing, repair the branch with one agent attempt and publish the fix.
+
+**release** — when enabled, watch the unreleased range and drive a release
+through preparation, preflight, publication and independent verification. It is
+off unless `release.enabled` is set, so a bot that only observes and repairs is
+unchanged. See [Shipping a release](#shipping-a-release).
 
 ## Repairing a failing branch
 
@@ -48,12 +53,48 @@ The bot pushes the repair directly to the branch it covers. Where that branch is
 protected, configure the branch's rules and the repository's merge policy
 accordingly; this bot does not open a pull request instead.
 
+## Shipping a release
+
+The release duty runs after observation and repair, on the same resolved branch,
+so a repair this run published is a candidate for the release rather than a stale
+head. It is off by default: set `release.enabled` to turn it on.
+
+A release is four steps, run by the agent under the bot's gates:
+
+1. **prepare** — build the change set for the unreleased commits, using the
+   repository's own release procedure. The prepared commit and tag are binding.
+2. **preflight** — prove publishability without publishing: build and package for
+   every destination, confirm the version is available, and confirm the actual
+   publishing identity has permission. A failed check stops the release.
+3. **publish** — run the documented publication procedure and reconcile a partial
+   result from an earlier attempt rather than republishing blindly.
+4. **verify** — independently check the published tag, the required workflow
+   runs, the release assets and the registry artifacts before recording success.
+
+Cadence: a **daily** deadline after which unreleased commits are released; a
+**burst** of commits inside a window may trigger an early release, provided the
+**minimum gap** since the last release has passed and the branch has been
+**quiet** long enough; between those rules, a short read-only **triage** session
+decides whether the unreleased range needs anything promptly. Triage never blocks
+the daily deadline. `assets` and `workflows` name what verification requires.
+
+A failed attempt preserves local work and its failure evidence, and the attempt
+budget bounds repeated failures. The duty never weakens checks, force-pushes,
+moves or rewrites a published tag, deletes a published release, or changes the
+prepared commit during publication: a source, test, build or workflow repair
+returns to preparation instead.
+
+The duty keeps a checkout and a state directory of its own, beside this bot's.
+It shares neither with the repair worktrees; the two would fight over the same
+HEAD.
+
 ## Layout
 
 | Path | Contents |
 | --- | --- |
 | `cmd/repo-bot` | The binary. Serves the bot over the network contract. |
-| `internal/repobot` | The bot: observation, branch health, repair, state. |
+| `internal/repobot` | The bot: observation, branch health, repair, release, state. |
+| `internal/releasebot` | The release engine: cadence, preparation, preflight, publication and verification. |
 | `internal/botapi` | The bot contract (request, events, result) and its HTTP server/client. |
 | `internal/harness` | ACP harness catalog, download and launch. |
 | `internal/artifact`, `internal/osrun`, `internal/durable`, `internal/filelock`, `internal/pathcmp` | Helpers carried over from upstream: path safety and digests, process control, durable writes, locking. |
@@ -73,10 +114,23 @@ The package's own fields are:
 | `max_repairs` | Agent attempts allowed per failing revision (1–10). |
 | `verify` | Operator command that must pass before a repair is published. |
 | `dry_run` | Commit a repair locally without publishing it. |
+| `release` | The release duty. Absent or disabled, the bot never publishes. |
+
+The `release` block:
+
+| Field | Meaning |
+| --- | --- |
+| `enabled` | Turns the duty on. The only required field. |
+| `initial_ref` | Released commit when the repository has no release to discover. |
+| `attempts` | Publication attempts before the duty reports exhausted. |
+| `daily`, `minimum_gap`, `quiet`, `burst_window`, `burst` | Cadence. |
+| `triage` | Let a read-only session decide whether an early release is warranted. |
+| `preflight` | The operator's publishability command. |
+| `workflows`, `assets` | What verification requires before a release counts. |
 
 Defaults: a 1-hour attempt budget, observation every 15 minutes, and at most 3
-repair attempts per revision. The bot holds an agent slot only while repairing;
-inventory runs without one.
+repair attempts per revision. The bot holds an agent slot only while repairing
+or releasing; inventory runs without one.
 
 ## Build and test
 
@@ -91,10 +145,11 @@ run a paid model or push to a live repository.
 
 ## Roadmap
 
-This fork will grow beyond the upstream bot. Next: shipping releases — watching
-the unreleased range and driving a release through preflight, publication and
-independent verification, so a repository is not merely kept green but actually
-delivers. The upstream `release-bot` package is the reference for that work.
+Done: the release duty, lifted from Brokk Town's `release-bot` and folded in as
+this bot's third duty.
+
+Next: a released version, so the binary carries a real version identity (see
+[RELEASING.md](RELEASING.md)), and CI publishing the image and archives.
 
 ## License
 

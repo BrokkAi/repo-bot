@@ -9,6 +9,11 @@ Repo Bot began as a standalone repository (BrokkAi/repo-bot, MIT). It was
 consolidated into the Brokk Town monorepo as bots/repo-bot, and this fork
 continues it as a standalone repository again.
 
+The release duty is lifted from Brokk Town's `bots/release-bot`, which was
+itself the standalone BrokkAi/release-bot repository. Copyright 2026 Brokk.ai
+and contributors, distributed under the Apache License, Version 2.0 by the same
+copyright holder, and redistributed here under the MIT terms above.
+
 Code carried over from Brokk Town (https://github.com/BrokkAi/brokk-town),
 Copyright 2026 Brokk.ai and contributors, was distributed there under the
 Apache License, Version 2.0, by the same copyright holder. It is redistributed

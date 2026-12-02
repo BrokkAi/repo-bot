@@ -32,5 +32,5 @@ func handle(ctx context.Context, job botapi.Job) (botapi.Result, error) {
 	}
 	ctx = WithProgress(ctx, func(p Progress) { job.Progress(p.Phase, p.Task) })
 	observed, err := Run(ctx, cfg, Request{SinceHead: job.SinceHead, Commits: job.Commits, InventorySince: job.InventorySince, InventoryBranch: job.InventoryBranch}, nil, job.Log)
-	return botapi.Result{Inventory: observed.Inventory, Health: observed.Health}, err
+	return botapi.Result{Inventory: observed.Inventory, Health: observed.Health, Release: observed.Release}, err
 }

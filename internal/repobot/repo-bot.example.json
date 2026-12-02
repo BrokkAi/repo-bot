@@ -10,5 +10,19 @@
   "verify": [],
   "instruction_files": ["AGENTS.md", "README.md"],
   "agent": {"command": ["codex-acp"]},
-  "github": {"host": "github.com"}
+  "github": {"host": "github.com"},
+  "release": {
+    "enabled": false,
+    "initial_ref": "",
+    "attempts": 3,
+    "daily": "24h",
+    "minimum_gap": "2h",
+    "quiet": "15m",
+    "burst_window": "2h",
+    "burst": 5,
+    "triage": true,
+    "preflight": [],
+    "workflows": [],
+    "assets": []
+  }
 }

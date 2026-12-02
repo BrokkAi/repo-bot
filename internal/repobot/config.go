@@ -58,6 +58,41 @@ type Config struct {
 	Verify []string `json:"verify,omitempty"`
 	// DryRun leaves the repair in the worktree and publishes nothing.
 	DryRun bool `json:"dry_run"`
+	// Release enables and tunes the release duty. Absent or disabled, this bot
+	// only observes and repairs.
+	Release *ReleaseConfig `json:"release,omitempty"`
+}
+
+// ReleaseConfig configures the release duty. The zero value is disabled, so a
+// configuration that predates the duty never publishes anything.
+type ReleaseConfig struct {
+	// Enabled turns the duty on. It is the only required field.
+	Enabled bool `json:"enabled"`
+	// InitialRef is the released commit to start from when the repository has
+	// no published release to discover. Without it, and without github.repo,
+	// every commit on the branch looks unreleased.
+	InitialRef string `json:"initial_ref,omitempty"`
+	// Attempts bounds publication attempts before the duty reports exhausted.
+	Attempts int `json:"attempts,omitempty"`
+	// Daily is the deadline after which unreleased commits are released.
+	Daily Duration `json:"daily,omitempty"`
+	// MinimumGap is the shortest time between two releases.
+	MinimumGap Duration `json:"minimum_gap,omitempty"`
+	// Quiet is how long the branch must be still before a burst release.
+	Quiet Duration `json:"quiet,omitempty"`
+	// BurstWindow is the window a burst of commits is counted in.
+	BurstWindow Duration `json:"burst_window,omitempty"`
+	// Burst is the number of commits in that window that may trigger a release.
+	Burst int `json:"burst,omitempty"`
+	// Triage lets a short read-only session decide whether the unreleased range
+	// needs an early release. It never blocks the daily deadline.
+	Triage *bool `json:"triage,omitempty"`
+	// Preflight is the operator's publishability command, run before publishing.
+	Preflight []string `json:"preflight,omitempty"`
+	// Workflows and Assets are the workflow runs and release assets that must
+	// exist before a release counts as verified.
+	Workflows []string `json:"workflows,omitempty"`
+	Assets    []string `json:"assets,omitempty"`
 }
 
 func DefaultConfig() Config {
