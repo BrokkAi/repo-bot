@@ -2,12 +2,18 @@ package repobot
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"path/filepath"
 
 	"github.com/BrokkAi/repo-bot/internal/botapi"
 	"github.com/BrokkAi/repo-bot/internal/releasebot"
 )
+
+// defaultEscalations is how many repair-and-retry rounds a failed release gets
+// after the engine spends its own attempt budget. The repair is the last
+// resort, so it is worth several rounds rather than one.
+const defaultEscalations = 5
 
 // releaseConfig builds the release engine's configuration for this workspace.
 // It reports false when the duty is not enabled.
@@ -74,26 +80,112 @@ func releaseConfig(cfg Config) (releasebot.Config, bool) {
 	return rc, true
 }
 
-// shipRelease runs one release check. It never publishes without unreleased
-// commits, and it reports what this run did rather than what the engine ever
-// did: a release that was already verified on an earlier run is not reported
-// again as if it were new.
-//
-// The engine performs its agent work with the configured launch, so a caller
-// that injected a fake agent for the repair duty does not silence this one.
+// escalations is how many repair-and-retry rounds this workspace allows.
+func escalations(cfg Config) int {
+	if cfg.Release == nil || cfg.Release.Escalation <= 0 {
+		return defaultEscalations
+	}
+	return cfg.Release.Escalation
+}
+
+// releaseDuty is the work shipRelease does, separated so a test can drive the
+// escalation without a model or a remote. A nil field means the production
+// implementation.
+type releaseDuty struct {
+	// check performs one release check against the engine.
+	check func(context.Context, releasebot.Config, *slog.Logger) error
+	// repair publishes a fix for the reported failure, or an empty commit when
+	// it changed nothing.
+	repair func(context.Context, Config, *slog.Logger) (string, error)
+	// reset clears the engine's spent attempt budget.
+	reset func(releasebot.Config) error
+}
+
+func (d releaseDuty) withDefaults() releaseDuty {
+	if d.check == nil {
+		d.check = func(ctx context.Context, rc releasebot.Config, log *slog.Logger) error {
+			return releasebot.RunWithAgent(ctx, rc, log, true, false, nil)
+		}
+	}
+	if d.repair == nil {
+		d.repair = repairFailedRelease
+	}
+	if d.reset == nil {
+		d.reset = releasebot.Retry
+	}
+	return d
+}
+
+// shipRelease runs the release duty with the production implementation.
 func shipRelease(ctx context.Context, cfg Config, log *slog.Logger) (*botapi.ReleaseReport, error) {
+	return shipReleased(ctx, cfg, log, releaseDuty{})
+}
+
+// shipReleased runs the release duty: one release check, then a bounded number
+// of repair-and-retry rounds when the engine spends its attempt budget.
+//
+// A release that fails for a reason only a change to the repository can fix
+// would otherwise wait for a person. The escalation is that person's job done
+// by the bot: repair the branch under the usual guarantees, reset the engine's
+// budget, and try again. It stops as soon as a round publishes nothing, so an
+// unfixable release ends with the failures it collected rather than an endless
+// series of agent runs.
+func shipReleased(ctx context.Context, cfg Config, log *slog.Logger, duty releaseDuty) (*botapi.ReleaseReport, error) {
 	rc, ok := releaseConfig(cfg)
 	if !ok {
 		return nil, nil
 	}
+	duty = duty.withDefaults()
 	// The engine's state is the record of a pending or published release. The
 	// read before the run is what tells a publication of this run from an older
 	// one; a missing or unreadable record is not an error here, because the run
 	// is about to establish it.
 	before, _ := releasebot.ReadState(rc)
 	report := observe(ctx)
-	report(Progress{Phase: "releasing", Task: "Checking for an unreleased change"})
-	runErr := releasebot.RunWithAgent(ctx, rc, log, true, false, nil)
+	rounds := escalations(cfg)
+
+	var (
+		runErr   error
+		escalate int
+		repairs  []string
+	)
+	for round := 0; ; round++ {
+		if round == 0 {
+			report(Progress{Phase: "releasing", Task: "Checking for an unreleased change"})
+		}
+		runErr = duty.check(ctx, rc, log)
+		if runErr == nil {
+			break
+		}
+		if !releasebot.RetryBudgetExhausted(runErr) {
+			// A setup or selection failure is not a repository problem, and a
+			// repair cannot fix it.
+			break
+		}
+		if escalate >= rounds || ctx.Err() != nil {
+			break
+		}
+		escalate++
+		report(Progress{Phase: "repairing", Task: "Repairing the cause of a failed release"})
+		published, repairErr := duty.repair(ctx, cfg, log)
+		if published == "" {
+			if repairErr != nil && log != nil {
+				log.Error("release repair", "error", repairErr, "round", escalate)
+			}
+			// Nothing was published, so another round would measure the same
+			// repository and fail the same way.
+			break
+		}
+		repairs = append(repairs, short(published))
+		if log != nil {
+			log.Info("repaired the cause of a failed release", "commit", published, "round", escalate)
+		}
+		if err := duty.reset(rc); err != nil {
+			runErr = err
+			break
+		}
+	}
+
 	after, stateErr := releasebot.ReadState(rc)
 	if stateErr != nil && runErr == nil {
 		runErr = stateErr
@@ -115,5 +207,40 @@ func shipRelease(ctx context.Context, cfg Config, log *slog.Logger) (*botapi.Rel
 		out.Status = "blocked"
 		out.Detail = truncate(runErr.Error(), 2000)
 	}
+	if len(repairs) > 0 {
+		out.Repairs = repairs
+	}
 	return out, runErr
+}
+
+// repairFailedRelease repairs the branch at its current head for the reported
+// release failure. It reports the published commit, or an empty name when
+// nothing was published.
+func repairFailedRelease(ctx context.Context, cfg Config, log *slog.Logger) (string, error) {
+	rc, ok := releaseConfig(cfg)
+	if !ok {
+		return "", nil
+	}
+	state, err := releasebot.ReadState(rc)
+	if err != nil {
+		return "", err
+	}
+	failure := "The release step did not report a reason."
+	if state != nil && state.Job != nil && state.Job.Failure != "" {
+		failure = state.Job.Failure
+	}
+	clone := checkout{config: cfg}
+	if err := clone.open(ctx); err != nil {
+		return "", err
+	}
+	head, err := clone.branchHead(ctx)
+	if err != nil {
+		return "", err
+	}
+	if !SHA(head) {
+		return "", errors.New("the branch head is not a revision that can be repaired")
+	}
+	prompt := releaseRepairPrompt(cfg, cfg.Branch, head, failure)
+	message := "Repair the cause of a failed release\n\nThe release of " + cfg.Branch + " could not complete at " + short(head) + ".\n"
+	return repairAt(ctx, cfg, head, prompt, message, log, nil)
 }

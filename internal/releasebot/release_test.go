@@ -76,6 +76,9 @@ func newFixture(t *testing.T) *fixture {
 	cfg.Directory = filepath.Join(dir, "bot")
 	cfg.StateDirectory = filepath.Join(dir, "state")
 	cfg.InitialRef = base
+	// Pin the budget: these tests are about what happens across attempts, not
+	// about the shipped default, which changes on its own.
+	cfg.Attempts = 3
 	cfg.Verify = []string{"git", "cat-file", "-e", head}
 	if err := os.MkdirAll(cfg.StateDirectory, 0700); err != nil {
 		t.Fatal(err)
@@ -212,7 +215,7 @@ func TestReplacementPlanReconcilesAfterLostReceipt(t *testing.T) {
 	})
 	for attempt := 1; attempt <= 3; attempt++ {
 		err := f.engine.cycle(ctx, false)
-		if err == nil || errors.Is(err, errAttemptsExhausted) != (attempt == 3) {
+		if err == nil || errors.Is(err, ErrRetryBudgetExhausted) != (attempt == 3) {
 			t.Fatalf("attempt %d: %v", attempt, err)
 		}
 	}
@@ -223,7 +226,7 @@ func TestReplacementPlanReconcilesAfterLostReceipt(t *testing.T) {
 		t.Fatalf("unexpected replacement state: preparations=%d publications=%d job=%+v", preparations, publications, s.Job)
 	}
 	// A replacement tag alone must not advance the release or bypass the budget.
-	if err := f.engine.cycle(ctx, false); !errors.Is(err, errAttemptsExhausted) || fixtureState(t, f).Job == nil {
+	if err := f.engine.cycle(ctx, false); !errors.Is(err, ErrRetryBudgetExhausted) || fixtureState(t, f).Job == nil {
 		t.Fatalf("incomplete replacement accepted: %v", err)
 	}
 	writeTestFile(t, f.registry+"-v2", "completed replacement upload")

@@ -33,7 +33,12 @@ type engine struct {
 	verified *NotificationEvent
 }
 
-var errAttemptsExhausted = errors.New("release retry budget exhausted; fix the reported failure and run release-bot retry")
+var ErrRetryBudgetExhausted = errors.New("release retry budget exhausted")
+
+// RetryBudgetExhausted reports whether err means the engine spent its attempt
+// budget on this job. A host that can repair the underlying cause resets the
+// budget with Retry and runs again; one that cannot should stop and report it.
+func RetryBudgetExhausted(err error) bool { return errors.Is(err, ErrRetryBudgetExhausted) }
 
 // Run watches one repository. Once executes one poll/recovery attempt; force
 // ignores cadence for a new release but never publishes without new commits.
@@ -86,11 +91,11 @@ func (e *engine) run(ctx context.Context, once, force bool) error {
 		if err != nil {
 			e.report(e.state, "paused", err.Error())
 		}
-		if errors.Is(err, errAttemptsExhausted) && e.state != nil && e.state.Job != nil {
+		if errors.Is(err, ErrRetryBudgetExhausted) && e.state != nil && e.state.Job != nil {
 			_ = e.notify(ctx, e.notificationFor("exhausted", e.state.Job))
 		}
 		var setup *agentSetupError
-		if once || errors.As(err, &setup) || errors.Is(err, errAttemptsExhausted) {
+		if once || errors.As(err, &setup) || errors.Is(err, ErrRetryBudgetExhausted) {
 			return err
 		}
 		if err != nil {
@@ -347,7 +352,7 @@ func (e *engine) resume(ctx context.Context, s *State) error {
 			return err
 		}
 		e.report(s, "blocked", j.Failure)
-		return fmt.Errorf("%w; last failure: %s", errAttemptsExhausted, j.Failure)
+		return fmt.Errorf("%w; last failure: %s", ErrRetryBudgetExhausted, j.Failure)
 	}
 	j.Tries++
 	j.Interruption = ""
@@ -397,7 +402,7 @@ func (e *engine) resume(ctx context.Context, s *State) error {
 	}
 	attemptErr := fmt.Errorf("release attempt %d/%d: %w", j.Tries, e.config.Attempts, err)
 	if j.Tries >= e.config.Attempts {
-		return errors.Join(errAttemptsExhausted, attemptErr)
+		return errors.Join(ErrRetryBudgetExhausted, attemptErr)
 	}
 	return attemptErr
 }

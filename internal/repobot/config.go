@@ -53,9 +53,8 @@ type Config struct {
 	Poll Duration `json:"poll"`
 	// MaxRepairs bounds the agent attempts spent on one failing revision. The
 	// budget is per head: a new failing commit starts a fresh one.
-	MaxRepairs int `json:"max_repairs"`
-	// Verify is the operator's command. A repair is pushed only when it passes.
-	Verify []string `json:"verify,omitempty"`
+	MaxRepairs int      `json:"max_repairs"` // Verify is the operator's command. A repair is pushed only when it passes.
+	Verify     []string `json:"verify,omitempty"`
 	// DryRun leaves the repair in the worktree and publishes nothing.
 	DryRun bool `json:"dry_run"`
 	// Release enables and tunes the release duty. Absent or disabled, this bot
@@ -74,6 +73,10 @@ type ReleaseConfig struct {
 	InitialRef string `json:"initial_ref,omitempty"`
 	// Attempts bounds publication attempts before the duty reports exhausted.
 	Attempts int `json:"attempts,omitempty"`
+	// Escalation is how many times a failed release is repaired and retried
+	// after the engine spends its own attempt budget. Zero means the default;
+	// the repair is the last resort, so it is worth several rounds.
+	Escalation int `json:"escalation,omitempty"`
 	// Daily is the deadline after which unreleased commits are released.
 	Daily Duration `json:"daily,omitempty"`
 	// MinimumGap is the shortest time between two releases.
@@ -100,7 +103,10 @@ func DefaultConfig() Config {
 		Branch: "master", Directory: "var/checkout", StateDirectory: "var/state",
 		InstructionFiles: []string{"AGENTS.md", "README.md"},
 		Agent:            AgentConfig{Command: []string{"codex-acp"}}, GitHub: GitHubConfig{Host: "github.com"},
-		Timeout: Duration(time.Hour), Poll: Duration(15 * time.Minute), MaxRepairs: 3,
+		Timeout: Duration(time.Hour), Poll: Duration(15 * time.Minute),
+		// A failing branch is worth many attempts: the point of the bot is a
+		// green branch, and a repair that does not land costs only an agent run.
+		MaxRepairs: 10,
 	}
 }
 
@@ -251,7 +257,7 @@ func (c Config) validate(allowDefaultBranch bool) error {
 			return fmt.Errorf("instruction file must be relative: %s", name)
 		}
 	}
-	if c.Timeout <= 0 || c.Poll <= 0 || c.MaxRepairs < 1 || c.MaxRepairs > 10 {
+	if c.Timeout <= 0 || c.Poll <= 0 || c.MaxRepairs < 1 || c.MaxRepairs > 25 {
 		return errors.New("durations must be positive and max_repairs must be between 1 and 10")
 	}
 	return nil

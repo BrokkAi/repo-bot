@@ -128,26 +128,36 @@ func attempt(head string, attempts int, pushed, failure string) func(*State) {
 // passes. It reports the published commit, or an empty name when the agent
 // changed nothing.
 func repair(ctx context.Context, cfg Config, checks Checks, head string, agent Agent, log *slog.Logger) (string, error) {
+	return repairAt(ctx, cfg, head, repairPrompt(cfg, cfg.Branch, head, checks.Failing, ""),
+		fmt.Sprintf("Repair failing checks on %s\n\nFailing at %s: %s.\n", cfg.Branch, short(head), strings.Join(names(checks.Failing), ", ")),
+		log, agent)
+}
+
+// repairAt is the one repair path: a private worktree at revision, one agent
+// attempt, the operator's verification, then a fast-forward publish. prompt and
+// message describe the work, so a failing branch and a failing release share
+// the same guarantees.
+func repairAt(ctx context.Context, cfg Config, revision, prompt, message string, log *slog.Logger, agent Agent) (string, error) {
 	report := observe(ctx)
 	if cfg.Timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, time.Duration(cfg.Timeout))
 		defer cancel()
 	}
-	report(Progress{Phase: "repairing", Task: "Preparing a checkout at " + short(head)})
+	report(Progress{Phase: "repairing", Task: "Preparing a checkout at " + short(revision)})
 	clone := checkout{config: cfg}
 	if err := clone.open(ctx); err != nil {
 		return "", err
 	}
-	work, err := clone.repairWorktree(ctx, head)
+	work, err := clone.repairWorktree(ctx, revision)
 	if err != nil {
 		return "", err
 	}
 	if agent == nil {
 		agent = agentProcess{config: work.config, log: log}
 	}
-	report(Progress{Phase: "repairing", Task: "Repairing " + strings.Join(names(checks.Failing), ", ")})
-	if _, err := agent.Execute(ctx, repairPrompt(cfg, cfg.Branch, head, checks.Failing, instructions(cfg, work.config.Directory))); err != nil {
+	report(Progress{Phase: "repairing", Task: "Repairing " + short(revision)})
+	if _, err := agent.Execute(ctx, prompt+"\n\n"+instructions(cfg, work.config.Directory)); err != nil {
 		return "", fmt.Errorf("repair agent: %w", err)
 	}
 	if len(cfg.Verify) > 0 {
@@ -156,19 +166,27 @@ func repair(ctx context.Context, cfg Config, checks Checks, head string, agent A
 			return "", fmt.Errorf("repair failed verification: %w: %s", err, truncate(out, 2000))
 		}
 	}
-	message := fmt.Sprintf("Repair failing checks on %s\n\nFailing at %s: %s.\n", cfg.Branch, short(head), strings.Join(names(checks.Failing), ", "))
-	revision, err := work.commit(ctx, head, message)
-	if err != nil || revision == "" {
+	committed, err := work.commit(ctx, revision, message)
+	if err != nil || committed == "" {
 		return "", err
 	}
 	if cfg.DryRun {
 		return "", errors.New("dry run: the repair was committed locally and not published")
 	}
-	report(Progress{Phase: "publishing", Task: "Pushing " + short(revision) + " to " + cfg.Branch})
-	if err := work.publish(ctx, revision); err != nil {
+	report(Progress{Phase: "publishing", Task: "Pushing " + short(committed) + " to " + cfg.Branch})
+	if err := work.publish(ctx, committed); err != nil {
 		return "", fmt.Errorf("publish repair: %w", err)
 	}
-	return revision, nil
+	return committed, nil
+}
+
+// branchHead is the branch tip as the last fetch saw it.
+func (g checkout) branchHead(ctx context.Context) (string, error) {
+	head, err := g.git(ctx, "rev-parse", "refs/remotes/origin/"+g.config.Branch)
+	if err != nil {
+		return "", fmt.Errorf("resolve the branch head: %w", err)
+	}
+	return head, nil
 }
 
 func names(checks []Check) []string {

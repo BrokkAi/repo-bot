@@ -165,7 +165,7 @@ func TestNotifyVerifiedPublicationOnceAfterStateSaved(t *testing.T) {
 	r := records[0]
 	e := r.event
 	if e.Version != NotificationVersion || e.Event != "verified" || e.Commit != f.head || e.Tag != "v1.0.0" || e.Release != "release:v1.0.0" ||
-		e.Branch != "master" || e.Attempts != 1 || e.MaxAttempts != 3 || !strings.HasPrefix(e.Job, "job:brb/release-") || !e.Time.Equal(f.now) {
+		e.Branch != "master" || e.Attempts != 1 || e.MaxAttempts != f.engine.config.Attempts || !strings.HasPrefix(e.Job, "job:brb/release-") || !e.Time.Equal(f.now) {
 		t.Fatalf("bad event: %s", r.raw)
 	}
 	if r.state.Released != f.head || r.state.Job != nil || r.state.LastResult == nil || r.state.LastResult.Tag != "v1.0.0" || len(r.state.History) != 1 {
@@ -190,7 +190,7 @@ func TestNotifyPartialPublicationThenReconciliation(t *testing.T) {
 	out := withHook(t, f)
 	publications := 0
 	f.engine.agent = publishingAgent(t, f, false, &publications)
-	if err := f.engine.run(context.Background(), true, false); err == nil || errors.Is(err, errAttemptsExhausted) {
+	if err := f.engine.run(context.Background(), true, false); err == nil || errors.Is(err, ErrRetryBudgetExhausted) {
 		t.Fatalf("partial publication: %v", err)
 	}
 	if n := len(hookRecords(t, out)); n != 0 {
@@ -224,7 +224,7 @@ func TestNotifyExhaustedOncePerRunAndStartupReconciliation(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	// Newly exhausted: the daemon exits instead of polling again.
-	if err := f.engine.run(ctx, false, false); !errors.Is(err, errAttemptsExhausted) {
+	if err := f.engine.run(ctx, false, false); !errors.Is(err, ErrRetryBudgetExhausted) {
 		t.Fatal(err)
 	}
 	records := hookRecords(t, out)
@@ -243,7 +243,7 @@ func TestNotifyExhaustedOncePerRunAndStartupReconciliation(t *testing.T) {
 	// Startup with an exhausted pending job notifies once more, with the same job.
 	restarted := *f.engine
 	restarted.starting = true
-	if err := restarted.run(ctx, false, false); !errors.Is(err, errAttemptsExhausted) {
+	if err := restarted.run(ctx, false, false); !errors.Is(err, ErrRetryBudgetExhausted) {
 		t.Fatal(err)
 	}
 	records = hookRecords(t, out)
@@ -269,7 +269,7 @@ func TestNotifyBackoffAndCancellationAreSilent(t *testing.T) {
 	f.engine.agent = scriptedAgent(func(context.Context, string) (Result, error) {
 		return Result{}, errors.New("fixture failure")
 	})
-	if err := f.engine.run(context.Background(), true, false); err == nil || errors.Is(err, errAttemptsExhausted) {
+	if err := f.engine.run(context.Background(), true, false); err == nil || errors.Is(err, ErrRetryBudgetExhausted) {
 		t.Fatalf("expected ordinary failure: %v", err)
 	}
 	if err := f.engine.run(context.Background(), true, false); err != nil {
@@ -339,7 +339,7 @@ func TestNotifyFailuresPreserveReleaseOutcome(t *testing.T) {
 		f.engine.agent = scriptedAgent(func(context.Context, string) (Result, error) {
 			return Result{}, errors.New("fixture failure")
 		})
-		if err := f.engine.run(context.Background(), false, false); !errors.Is(err, errAttemptsExhausted) {
+		if err := f.engine.run(context.Background(), false, false); !errors.Is(err, ErrRetryBudgetExhausted) {
 			t.Fatal(err)
 		}
 		if s := fixtureState(t, f); s.Job.Tries != 1 || s.Job.Failure != "preflight agent: fixture failure" || !s.Job.RetryAt.After(f.now) {

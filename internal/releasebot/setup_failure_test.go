@@ -155,7 +155,7 @@ func TestRealExhaustedBudgetExitsWithoutTryingNewSettings(t *testing.T) {
 	cfg.Agent.Command = []string{"must-not-launch-this-agent"}
 	bounded, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	if err := Run(bounded, cfg, f.engine.log, false, false); !errors.Is(err, errAttemptsExhausted) {
+	if err := Run(bounded, cfg, f.engine.log, false, false); !errors.Is(err, ErrRetryBudgetExhausted) {
 		t.Fatalf("real budget looped or reset: %v", err)
 	}
 	if fixtureState(t, f).Job.Tries != cfg.Attempts {

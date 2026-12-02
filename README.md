@@ -84,6 +84,35 @@ moves or rewrites a published tag, deletes a published release, or changes the
 prepared commit during publication: a source, test, build or workflow repair
 returns to preparation instead.
 
+### Fixing a failed release
+
+A release that fails for a reason only a change to the repository can fix would
+otherwise wait for a person. When the engine spends its own attempt budget, the
+bot does that person's job: it repairs the cause of the failure on the branch,
+resets the engine's budget, and tries again — up to `release.escalation` rounds.
+The repair goes through the same guardrails as a branch repair: a private
+worktree, the operator's `verify` command, a fast-forward push, and a prompt that
+forbids weakening a check or touching a published tag.
+
+The rounds stop as soon as a repair publishes nothing, so an unfixable release
+ends with the failures it collected rather than an endless series of agent runs.
+A setup failure, such as an invalid agent command, is never repaired: it is not a
+repository problem. The report names any repair commits it published.
+
+### Defaults
+
+The defaults are deliberately generous, because the point of the duty is that a
+release goes out:
+
+| Budget | Default | Meaning |
+| --- | --- | --- |
+| `release.attempts` | 10 | Publication attempts before the engine reports exhausted. |
+| `release.escalation` | 5 | Repair-and-retry rounds after that. |
+| `max_repairs` | 10 | Agent attempts per failing branch revision, which also bounds the repairs a failed release can spend on one head. |
+
+Lower them where agent runs are expensive; raise them where a missed release
+costs more.
+
 The duty keeps a checkout and a state directory of its own, beside this bot's.
 It shares neither with the repair worktrees; the two would fight over the same
 HEAD.
@@ -123,6 +152,7 @@ The `release` block:
 | `enabled` | Turns the duty on. The only required field. |
 | `initial_ref` | Released commit when the repository has no release to discover. |
 | `attempts` | Publication attempts before the duty reports exhausted. |
+| `escalation` | Repair-and-retry rounds after that, before giving up. |
 | `daily`, `minimum_gap`, `quiet`, `burst_window`, `burst` | Cadence. |
 | `triage` | Let a read-only session decide whether an early release is warranted. |
 | `preflight` | The operator's publishability command. |

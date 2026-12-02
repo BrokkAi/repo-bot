@@ -97,12 +97,17 @@ type BranchHealth struct {
 
 // ReleaseReport is what the release duty did on this run. Status is the release
 // engine's own vocabulary: "released" names a verified publication, "pending"
-// names a release in progress, and "blocked" means this run could not finish
-// one. The zero value, on a bot with the duty disabled, is simply absent.
+// names a release in progress, "waiting" means nothing was due, and "blocked"
+// means this run could not finish one. The zero value, on a bot with the duty
+// disabled, is simply absent.
 type ReleaseReport struct {
 	Status string `json:"status,omitempty"`
 	Tag    string `json:"tag,omitempty"`
 	Commit string `json:"commit,omitempty"`
 	URL    string `json:"url,omitempty"`
 	Detail string `json:"detail,omitempty"`
+	// Repairs names the commits this run published to fix the cause of a
+	// failed release, oldest first. An empty value means the release never
+	// needed one.
+	Repairs []string `json:"repairs,omitempty"`
 }

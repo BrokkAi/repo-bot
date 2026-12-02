@@ -77,8 +77,12 @@ func DefaultConfig() Config {
 		InstructionFiles: []string{"AGENTS.md", "RELEASING.md", "RELEASE.md", "CONTRIBUTING.md"},
 		Agent:            AgentConfig{Command: []string{"codex-acp"}}, GitHub: GitHubConfig{Host: "github.com"},
 		Poll: Duration(5 * time.Minute), Daily: Duration(24 * time.Hour), MinimumGap: Duration(2 * time.Hour), Quiet: Duration(15 * time.Minute), BurstWindow: Duration(2 * time.Hour), Burst: 5,
-		Timeout: Duration(2 * time.Hour), VerificationTimeout: Duration(30 * time.Minute), RetryDelay: Duration(15 * time.Minute), Attempts: 3,
-		Triage: true, TriageTimeout: Duration(10 * time.Minute),
+		Timeout: Duration(2 * time.Hour), VerificationTimeout: Duration(30 * time.Minute), RetryDelay: Duration(15 * time.Minute),
+		// A release that fails is worth many attempts: the point of the duty is
+		// that a release goes out. A failure that never clears still stops, and
+		// the host may add repairs between budgets on top of this number.
+		Attempts: 10,
+		Triage:   true, TriageTimeout: Duration(10 * time.Minute),
 	}
 }
 func ReadConfig(filename string) (Config, error) {
