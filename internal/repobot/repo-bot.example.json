@@ -7,7 +7,7 @@
   "poll": "15m",
   "max_repairs": 10,
   "dry_run": false,
-  "verify": [],
+  "verify": ["make", "check"],
   "instruction_files": ["AGENTS.md", "README.md"],
   "agent": {"command": ["codex-acp"]},
   "github": {"host": "github.com"},

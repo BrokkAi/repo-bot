@@ -45,10 +45,18 @@ func main() {
 // watch observes one repository until it is interrupted, or once when --once is
 // given. Every observation repairs a failing branch and ships a due release, so
 // a standalone watch does everything a service-driven run does.
+//
+// A repository name and a verification command are enough to start; a
+// configuration file is only needed for the parts that cannot be inferred.
 func watch(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("watch", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	config := fs.String("config", "", "path to the bot configuration file (required)")
+	config := fs.String("config", "", "path to a configuration file (optional with --repo)")
+	repo := fs.String("repo", "", "repository to work on, as owner/name (needs no configuration file)")
+	dataHome := fs.String("data", "", "directory for the checkout and state (default $REPO_BOT_DATA or ~/.local/share/repo-bot)")
+	branch := fs.String("branch", "", "branch to cover (default: the repository's default branch)")
+	verify := fs.String("verify", "", "command that must pass before a repair is published, run by a shell")
+	allowUnverified := fs.Bool("allow-unverified", false, "publish repairs without a verification command")
 	once := fs.Bool("once", false, "observe once and exit")
 	level := fs.String("log-level", "info", "least severe record to log: debug, info, warn or error")
 	showVersion := fs.Bool("version", false, "print the version and exit")
@@ -65,17 +73,90 @@ func watch(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected arguments: %s", strings.Join(fs.Args(), " "))
 	}
-	if *config == "" {
-		return errors.New("a configuration file is required: pass --config")
-	}
 	var logLevel slog.Level
 	if err := logLevel.UnmarshalText([]byte(*level)); err != nil {
 		return fmt.Errorf("invalid log level %q", *level)
 	}
-	cfg, err := repobot.ReadConfig(*config)
+	cfg, err := watchConfig(ctx, *config, *repo, *dataHome, *branch, *verify, *allowUnverified)
 	if err != nil {
 		return err
 	}
 	log := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: logLevel})).With("bot", "repo-bot")
 	return repobot.Watch(ctx, cfg, log, *once)
+}
+
+// watchConfig assembles a configuration from a file, from a repository name, or
+// from both, where the flags override the file.
+func watchConfig(ctx context.Context, file, repo, dataHome, branch, verify string, allowUnverified bool) (repobot.Config, error) {
+	var cfg repobot.Config
+	switch {
+	case file != "":
+		loaded, err := repobot.ReadConfig(file)
+		if err != nil {
+			return cfg, err
+		}
+		cfg = loaded
+	case repo != "":
+		home := dataHome
+		if home == "" {
+			var err error
+			if home, err = repobot.DataHome(); err != nil {
+				return cfg, err
+			}
+		}
+		quick, err := repobot.QuickConfig(ctx, repo, home)
+		if err != nil {
+			return cfg, err
+		}
+		cfg = quick
+	default:
+		return cfg, errors.New("say what to watch: pass --repo owner/name, or --config FILE for a full configuration")
+	}
+	if branch != "" {
+		cfg.Branch = branch
+	}
+	if verify != "" {
+		cfg.Verify = shellWords(verify)
+	}
+	if allowUnverified {
+		cfg.AllowUnverified = true
+	}
+	return cfg, nil
+}
+
+// shellWords splits a command line the way a shell would for the common cases,
+// so --verify "make check" runs make with check rather than a program named
+// "make check". Quoting is handled; expansion is deliberately not.
+func shellWords(line string) []string {
+	var (
+		words   []string
+		current strings.Builder
+		quote   rune
+		started bool
+	)
+	for _, r := range line {
+		switch {
+		case quote != 0:
+			if r == quote {
+				quote = 0
+			} else {
+				current.WriteRune(r)
+			}
+		case r == '"' || r == '\'':
+			quote, started = r, true
+		case r == ' ' || r == '\t':
+			if started {
+				words = append(words, current.String())
+				current.Reset()
+				started = false
+			}
+		default:
+			current.WriteRune(r)
+			started = true
+		}
+	}
+	if started {
+		words = append(words, current.String())
+	}
+	return words
 }

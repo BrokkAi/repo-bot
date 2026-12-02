@@ -53,8 +53,14 @@ type Config struct {
 	Poll Duration `json:"poll"`
 	// MaxRepairs bounds the agent attempts spent on one failing revision. The
 	// budget is per head: a new failing commit starts a fresh one.
-	MaxRepairs int      `json:"max_repairs"` // Verify is the operator's command. A repair is pushed only when it passes.
-	Verify     []string `json:"verify,omitempty"`
+	MaxRepairs int `json:"max_repairs"`
+	// Verify is the operator's command. A repair is pushed only when it passes.
+	Verify []string `json:"verify,omitempty"`
+	// AllowUnverified publishes a repair without a Verify command. It exists
+	// for a repository with no meaningful check, and it is off by default:
+	// pushing an agent's work to a branch nobody verified is the most
+	// dangerous thing this bot can do.
+	AllowUnverified bool `json:"allow_unverified,omitempty"`
 	// DryRun leaves the repair in the worktree and publishes nothing.
 	DryRun bool `json:"dry_run"`
 	// Release enables and tunes the release duty. Absent or disabled, this bot
@@ -251,6 +257,12 @@ func (c Config) validate(allowDefaultBranch bool) error {
 	}
 	if len(c.Verify) > 0 && c.Verify[0] == "" {
 		return errors.New("verify command is empty")
+	}
+	// A bot that can launch an agent must be able to prove its work before
+	// publishing it. An inventory-only configuration launches no agent, so it
+	// needs no verification command.
+	if !c.InventoryOnly() && len(c.Verify) == 0 && !c.AllowUnverified {
+		return errors.New("verify is required: a repair is published only when it passes, so name the command that proves it (or set allow_unverified for a repository with no meaningful check)")
 	}
 	for _, name := range c.InstructionFiles {
 		if !filepath.IsLocal(name) {

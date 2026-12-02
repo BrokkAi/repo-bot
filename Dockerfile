@@ -17,8 +17,10 @@ RUN apk add --no-cache ca-certificates git github-cli tzdata \
  && mkdir -p /data \
  && chown bot:bot /data
 COPY --from=build /out/repo-bot /usr/local/bin/repo-bot
-# The bot keeps its workspaces, harnesses and state under one data root.
+# The bot keeps its workspaces, harnesses and state under one data root. A quick
+# start puts its checkout under the data home, so that lands in the volume too.
 ENV BROKK_BOT_ROOT=/data
+ENV REPO_BOT_DATA=/data/repo-bot
 USER bot
 WORKDIR /data
 ENTRYPOINT ["repo-bot"]

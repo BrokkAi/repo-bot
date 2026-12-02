@@ -80,21 +80,43 @@ make build && ./bin/repo-bot --version
 Or use the container image, which ships `git` and the `gh` CLI:
 
 ```sh
-docker run --rm -v "$PWD:/data" -e GH_TOKEN ghcr.io/brokkai/repo-bot:latest watch --config /data/repo-bot.json
+docker run --rm -e GH_TOKEN -v repo-bot-data:/data ghcr.io/brokkai/repo-bot:latest \
+  watch --repo acme/api --verify "make check"
 ```
+
+The volume matters: the checkout and the saved observations live under the data
+root, and a container without one rediscovers everything on every start.
 
 ## Quick start
 
-Repo Bot reads GitHub through the `gh` CLI, so authenticate it first:
+No configuration file. Authenticate `gh` once — Repo Bot reads GitHub through
+it — and name the repository and the command that proves a repair is good:
 
 ```sh
-gh auth login          # or: export GH_TOKEN=...
+gh auth login
+repo-bot watch --repo acme/api --verify "make check"
 ```
 
-It needs a coding agent. Install one that speaks ACP, such as `codex-acp`, and
-put it on `PATH` — the `agent.command` below is that program.
+That is the whole setup — with one prerequisite: Repo Bot needs a coding agent that
+speaks ACP, such as `codex-acp`, on `PATH`. That is the default `agent.command`;
+everything else it infers. It builds the remote from the name, asks GitHub for the
+repository's default branch rather than guessing `main`, and keeps its checkout
+and state under `~/.local/share/repo-bot/acme/api/`. Add `--once` to observe a
+single time and exit, which is what you want from cron or a Kubernetes CronJob.
 
-Write a configuration:
+```
+$ repo-bot watch --repo BrokkAi/repo-bot --verify "make check" --once
+INFO Observed repository repository=BrokkAi/repo-bot branch=main head=ff65dd68 open_issues=0 open_pulls=0 releases=4 new_commits=0
+INFO Branch health state=green
+```
+
+Useful flags: `--branch` to cover a branch other than the default, `--data` to
+move the working directories, `--log-level debug` for detail.
+
+### A configuration file
+
+Reach for `--config` when you need the parts that cannot be inferred: the release
+duty, a specific agent, instruction files, or a tight cadence.
 
 ```json
 {
@@ -105,28 +127,16 @@ Write a configuration:
   "github": {"host": "github.com", "repo": "acme/api"},
   "agent": {"command": ["codex-acp"]},
   "verify": ["make", "check"],
-  "max_repairs": 10
+  "release": {"enabled": true}
 }
 ```
-
-Then watch it:
 
 ```sh
 repo-bot watch --config repo-bot.json
 ```
 
-`watch` observes on the interval in `poll`, repairs a failing branch, and ships a
-release when one is due. Add `--once` to observe a single time and exit, which is
-what you want from cron or a Kubernetes CronJob. Press Ctrl-C to stop.
-
-That is the whole product. A real run against a healthy repository looks like
-this:
-
-```console
-$ repo-bot watch --config repo-bot.json --once
-INFO Observed repository repository=BrokkAi/repo-bot branch=main head=ca69756a open_issues=0 open_pulls=0 releases=3 new_commits=0
-INFO Branch health state=green
-```
+Flags still override the file, so `--config repo-bot.json --once` works the way
+you expect.
 
 ### Running as a service
 
@@ -149,9 +159,10 @@ guarantees, not aspirations:
 
 - **The agent never commits or pushes.** It leaves a working tree; Repo Bot
   commits, verifies and fast-forwards. The agent cannot rewrite history.
-- **A repair is published only if `verify` passes.** No verification command
-  configured means the repair is committed but not published, and the report says
-  so.
+- **A repair is published only if `verify` passes.** Repo Bot refuses to start a
+  configuration that can launch an agent but names no verification command, so it
+  cannot push work nobody checked. A repository with no meaningful check can opt
+  out with `allow_unverified`.
 - **Fast-forward only.** If the branch moved while the agent worked, the push is
   refused and the branch is observed again on the next run.
 - **Attempts are budgeted per revision, and spent before the agent starts.** A
@@ -221,7 +232,8 @@ costs more.
 | `github.host`, `github.repo` | Enterprise host, or the repository's `owner/name`. |
 | `timeout`, `poll` | Per-attempt budget and observation interval. |
 | `max_repairs` | Agent attempts per failing revision (1–25). |
-| `verify` | Command that must pass before a repair is published. |
+| `verify` | Command that must pass before a repair is published. Required unless the configuration launches no agent. |
+| `allow_unverified` | Publish a repair with no `verify`. Off by default; for repositories with no meaningful check. |
 | `dry_run` | Commit a repair locally without publishing it. |
 | `release` | The release duty; absent or disabled, nothing is ever published. |
 

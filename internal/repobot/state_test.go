@@ -17,6 +17,10 @@ func workspace(t *testing.T) Config {
 	cfg.Directory = filepath.Join(root, "checkout")
 	cfg.StateDirectory = filepath.Join(root, "state")
 	cfg.GitHub.Repo = "acme/orchard"
+	// A configuration that can launch an agent must name a verification
+	// command, so every fixture that runs one supplies a no-op. Tests about
+	// verification set their own.
+	cfg.Verify = []string{"true"}
 	return cfg
 }
 
