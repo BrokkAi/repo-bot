@@ -1,0 +1,18 @@
+Repo Bot
+Copyright 2026 Brokk.ai and contributors
+
+This project is a derivative work of Brokk Town
+(https://github.com/BrokkAi/brokk-town), Copyright 2026 Brokk.ai and
+contributors, and is licensed under the Apache License, Version 2.0. See
+LICENSE for the full terms, and sources carried over from upstream retain their
+original copyright notices.
+
+Process execution, terminal key decoding, and license checking foundations
+are adapted from BrokkAi/review-bot, BrokkAi/bug-bot, and BrokkAi/issue-bot,
+also licensed under Apache-2.0. Modified for the local multi-repository service.
+
+internal/harness/registry.json includes an unmodified index snapshot from the
+Agent Client Protocol registry (https://github.com/agentclientprotocol/registry),
+licensed under Apache-2.0, retrieved September 10, 2026 from
+https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json.
+The listed agents are not bundled; each retains its own license and terms.
