@@ -1,0 +1,9 @@
+.git
+.gitignore
+.github
+bin/
+dist/
+var/
+.mj/
+*.log
+.watch-demo.json

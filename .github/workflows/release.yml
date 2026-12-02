@@ -1,0 +1,64 @@
+name: Release
+# A version tag publishes the binaries, the container image and the GitHub
+# release. A manual run publishes the image only, under the tag "edge", so the
+# pipeline can be checked without cutting a version.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: write
+  packages: write
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+env:
+  VERSION: ${{ github.ref_type == 'tag' && github.ref_name || 'edge' }}
+  IMAGE: ghcr.io/brokkai/repo-bot
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Build and push the multi-architecture image
+        # buildx and QEMU are installed on the runner, so the multi-architecture
+        # build needs no third-party action: only first-party actions are pinned.
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker buildx create --use --name repo-bot
+          tags="--tag $IMAGE:$VERSION"
+          if [ "${{ github.ref_type }}" = "tag" ]; then tags="$tags --tag $IMAGE:latest"; fi
+          docker buildx build \
+            --platform linux/amd64,linux/arm64 \
+            --build-arg VERSION="$VERSION" \
+            $tags --push .
+  publish:
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Build the release assets
+        run: |
+          for arch in amd64 arm64; do
+            CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath \
+              -ldflags "-s -w -X main.version=$VERSION -X github.com/BrokkAi/repo-bot/internal/repobot.Version=$VERSION" \
+              -o "dist/repo-bot-linux-$arch" ./cmd/repo-bot
+          done
+          cp LICENSE NOTICE dist/
+          cd dist && sha256sum repo-bot-linux-* > SHA256SUMS
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "$VERSION" \
+            --repo "${{ github.repository }}" \
+            --title "$VERSION" \
+            --generate-notes \
+            dist/repo-bot-linux-amd64 dist/repo-bot-linux-arm64 \
+            dist/SHA256SUMS dist/LICENSE dist/NOTICE

@@ -1,0 +1,69 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/BrokkAi/repo-bot/internal/botapi/botserver"
+	repobot "github.com/BrokkAi/repo-bot/internal/repobot"
+)
+
+func TestWatchRequiresAConfiguration(t *testing.T) {
+	var out, errOut bytes.Buffer
+	err := watch(context.Background(), nil, &out, &errOut)
+	if err == nil || !strings.Contains(err.Error(), "--config") {
+		t.Fatalf("watch without a config: %v", err)
+	}
+}
+
+func TestWatchRejectsAnUnreadableConfiguration(t *testing.T) {
+	var out, errOut bytes.Buffer
+	err := watch(context.Background(), []string{"--config", filepath.Join(t.TempDir(), "missing.json")}, &out, &errOut)
+	if err == nil {
+		t.Fatal("a missing configuration must be an error")
+	}
+}
+
+func TestWatchRejectsAnInvalidConfiguration(t *testing.T) {
+	dir := t.TempDir()
+	config := filepath.Join(dir, "repo-bot.json")
+	// No remote: nothing to observe, and the bot must say so rather than run.
+	if err := os.WriteFile(config, []byte(`{"branch":"main"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	if err := watch(context.Background(), []string{"--config", config}, &out, &errOut); err == nil {
+		t.Fatal("an invalid configuration must be refused")
+	}
+}
+
+func TestWatchPrintsTheVersion(t *testing.T) {
+	var out, errOut bytes.Buffer
+	if err := watch(context.Background(), []string{"--version"}, &out, &errOut); err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(out.String()) == "" {
+		t.Fatal("--version printed nothing")
+	}
+}
+
+func TestWatchRejectsUnexpectedArguments(t *testing.T) {
+	var out, errOut bytes.Buffer
+	if err := watch(context.Background(), []string{"--config", "x", "extra"}, &out, &errOut); err == nil {
+		t.Fatal("unexpected arguments must be refused")
+	}
+}
+
+func TestServerModeStillParsesItsOwnFlags(t *testing.T) {
+	// The watch subcommand must not swallow the server's flags: a missing data
+	// root is still the server's error, not watch's.
+	var out, errOut bytes.Buffer
+	err := botserver.Run(context.Background(), nil, version, repobot.Worker, &out, &errOut)
+	if err == nil || !strings.Contains(err.Error(), "data root") {
+		t.Fatalf("server mode without a root: %v", err)
+	}
+}

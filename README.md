@@ -1,188 +1,281 @@
 # Repo Bot
 
-Observe a repository, keep the branch it covers healthy, and — once the release
-work lands — make sure its releases actually ship.
+**Your default branch breaks. Nobody notices for a day. Repo Bot notices in
+fifteen minutes — and fixes it.**
 
-This repository is a fork of the `repo-bot` package from
-[Brokk Town](https://github.com/BrokkAi/brokk-town), extracted into a standalone
-module. It is self-contained: the bot contract, storage, process and artifact
-helpers it needs are vendored here under `internal/`, so it builds, tests and
-releases without the upstream module.
+[![CI](https://github.com/BrokkAi/repo-bot/actions/workflows/ci.yml/badge.svg)](https://github.com/BrokkAi/repo-bot/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/BrokkAi/repo-bot)](https://github.com/BrokkAi/repo-bot/releases/latest)
+[![License](https://img.shields.io/github/license/BrokkAi/repo-bot)](LICENSE)
+[![Go](https://img.shields.io/github/go-mod/go-version/BrokkAi/repo-bot)](go.mod)
+[![Platform](https://img.shields.io/badge/platform-linux-lightgrey)](#install)
+
+Repo Bot is an autonomous maintenance agent for a GitHub repository. It watches
+the branch it covers, and when the checks on that branch go red it starts a
+coding agent in a private worktree, fixes the cause, verifies the fix, and pushes
+it. When you let it, it also ships your releases — and repairs a release that
+failed, instead of waiting for a human to notice.
+
+It runs as one Go binary, speaks the [Agent Client Protocol](https://agentclientprotocol.com)
+to whichever agent you point it at, and needs no server, database or dashboard.
+
+```console
+$ repo-bot watch --config repo-bot.json
+INFO Observed repository repository=acme/api branch=main head=ca69756a open_issues=3 open_pulls=1 releases=12 new_commits=2
+INFO Branch health state=repaired failing="[build test]" pushed=8d41f0c2
+```
+
+## Why
+
+A red default branch is the most expensive kind of quiet failure. Merges queue
+up behind it, releases stop, and the fix usually waits for whoever notices first.
+
+Repo Bot closes that loop without a human in the path, and with a strong opinion
+about how: **the agent may fix the cause, never the check.** Disabling a test,
+skipping an assertion or editing CI to stop running a job is forbidden by the
+instructions the agent is given, the repair only publishes if your own
+verification command passes, and a protected branch that refuses the push ends
+the attempt instead of being worked around.
 
 ## What it does
 
-One run has three duties.
+| Duty | What happens |
+| --- | --- |
+| **Inventory** | One complete observation of the branch: its exact head, every issue, pull request and release, the commits gained since the last look, and proof of which commits a published release already contains. A partial read is an error, never a half-truth. |
+| **Branch health** | Reads the checks GitHub reports on the head. When they fail: one agent attempt in a private worktree at that exact revision, your `verify` command, then a fast-forward push. |
+| **Release** *(opt-in)* | Watches the unreleased range and drives a release through preparation, preflight, publication and independent verification. If it fails, repair and retry — up to a configurable budget. |
 
-**inventory** — a complete observation of the repository: the branch this
-repository covers, its exact head, every issue, pull request and release, the
-commits the branch gained since it was last looked at, and proof of which
-commits a published release already contains.
+```mermaid
+flowchart LR
+    A[observe repository] --> B{checks green?}
+    B -- yes --> C{release due?}
+    B -- no --> D[private worktree<br/>at failing revision]
+    D --> E[agent repairs the cause]
+    E --> F{verify passes?}
+    F -- no --> G[report, spend an attempt]
+    F -- yes --> H[fast-forward push]
+    H --> C
+    C -- no --> A
+    C -- yes --> I[prepare -> preflight<br/>-> publish -> verify]
+    I -- failed --> J[repair the cause<br/>and retry]
+    J --> I
+```
 
-A partial inventory is never reported as a whole one. A paginated read that
-cannot be completed is an error, because the consumer would otherwise treat what
-is missing as deleted.
+## Install
 
-**branch health** — read the checks GitHub reports on the branch head and, when
-they are failing, repair the branch with one agent attempt and publish the fix.
+Grab a binary from the [latest release](https://github.com/BrokkAi/repo-bot/releases/latest):
 
-**release** — when enabled, watch the unreleased range and drive a release
-through preparation, preflight, publication and independent verification. It is
-off unless `release.enabled` is set, so a bot that only observes and repairs is
-unchanged. See [Shipping a release](#shipping-a-release).
+```sh
+curl -fsSL -o repo-bot https://github.com/BrokkAi/repo-bot/releases/latest/download/repo-bot-linux-amd64
+chmod +x repo-bot && sudo mv repo-bot /usr/local/bin/
+repo-bot --version
+```
 
-## Repairing a failing branch
+Or build it. You need Go 1.27 or newer:
 
-When the head is red the bot runs one agent attempt in a private worktree checked
-out at that exact revision, and publishes the result only if it passes the
-operator's verification command. The commit is fast-forwarded onto the branch, so
-a branch that moved while the agent worked is left alone and observed again on
-the next run.
+```sh
+git clone https://github.com/BrokkAi/repo-bot && cd repo-bot
+make build && ./bin/repo-bot --version
+```
 
-Attempts are budgeted per revision and the budget is spent *before* the agent
-starts, so a fast poll cannot start an agent on every tick, and a crash is not
-free. A new failing revision starts a fresh budget. A push the repository's
-protection rules refuse ends the repair immediately, because no further attempt
-could land it.
+Or use the container image, which ships `git` and the `gh` CLI:
 
-The repair prompt names the failing checks and what they reported, and instructs
-the agent that a check, test or assertion may never be disabled, skipped,
-weakened or deleted to reach green. Publishing is the bot's own step; the agent
-does not commit, push, or touch Git history.
+```sh
+docker run --rm -v "$PWD:/data" -e GH_TOKEN ghcr.io/brokkai/repo-bot:latest watch --config /data/repo-bot.json
+```
 
-The bot pushes the repair directly to the branch it covers. Where that branch is
-protected, configure the branch's rules and the repository's merge policy
-accordingly; this bot does not open a pull request instead.
+## Quick start
 
-## Shipping a release
+Repo Bot reads GitHub through the `gh` CLI, so authenticate it first:
 
-The release duty runs after observation and repair, on the same resolved branch,
-so a repair this run published is a candidate for the release rather than a stale
-head. It is off by default: set `release.enabled` to turn it on.
+```sh
+gh auth login          # or: export GH_TOKEN=...
+```
 
-A release is four steps, run by the agent under the bot's gates:
+It needs a coding agent. Install one that speaks ACP, such as `codex-acp`, and
+put it on `PATH` — the `agent.command` below is that program.
 
-1. **prepare** — build the change set for the unreleased commits, using the
-   repository's own release procedure. The prepared commit and tag are binding.
-2. **preflight** — prove publishability without publishing: build and package for
-   every destination, confirm the version is available, and confirm the actual
+Write a configuration:
+
+```json
+{
+  "remote": "https://github.com/acme/api.git",
+  "branch": "main",
+  "directory": "var/checkout",
+  "state_directory": "var/state",
+  "github": {"host": "github.com", "repo": "acme/api"},
+  "agent": {"command": ["codex-acp"]},
+  "verify": ["make", "check"],
+  "max_repairs": 10
+}
+```
+
+Then watch it:
+
+```sh
+repo-bot watch --config repo-bot.json
+```
+
+`watch` observes on the interval in `poll`, repairs a failing branch, and ships a
+release when one is due. Add `--once` to observe a single time and exit, which is
+what you want from cron or a Kubernetes CronJob. Press Ctrl-C to stop.
+
+That is the whole product. A real run against a healthy repository looks like
+this:
+
+```console
+$ repo-bot watch --config repo-bot.json --once
+INFO Observed repository repository=BrokkAi/repo-bot branch=main head=ca69756a open_issues=0 open_pulls=0 releases=3 new_commits=0
+INFO Branch health state=green
+```
+
+### Running as a service
+
+`repo-bot` with no subcommand serves the bot over HTTP instead, for a controller
+that schedules runs itself:
+
+```sh
+repo-bot --root /var/lib/repo-bot --token-file /run/secrets/bot-token --listen :8080
+```
+
+The endpoints are `GET /v1/healthz`, `GET /v1/identity`, `POST /v1/run`,
+`POST /v1/cancel` and `POST /v1/storage`; every one but `healthz` needs the
+bearer token. The bot refuses to start without a data root and a token of at
+least 16 characters.
+
+## Safety rails
+
+A bot that pushes to your default branch deserves scrutiny. These are the
+guarantees, not aspirations:
+
+- **The agent never commits or pushes.** It leaves a working tree; Repo Bot
+  commits, verifies and fast-forwards. The agent cannot rewrite history.
+- **A repair is published only if `verify` passes.** No verification command
+  configured means the repair is committed but not published, and the report says
+  so.
+- **Fast-forward only.** If the branch moved while the agent worked, the push is
+  refused and the branch is observed again on the next run.
+- **Attempts are budgeted per revision, and spent before the agent starts.** A
+  tight poll cannot start an agent every tick, and a crash is not free.
+- **Protection wins.** A push refused by branch protection ends the repair
+  immediately, because no further attempt could land.
+- **The prompt forbids fixing the check.** A test, assertion or CI job may never
+  be disabled, skipped, weakened or deleted to reach green.
+- **A dry run is a real run.** `dry_run` commits locally and publishes nothing.
+
+The prompts are part of the product's safety story, and changes to them get a
+test and an explanation in the pull request. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Shipping releases
+
+Off by default. Turn it on with `release.enabled`, and Repo Bot will watch the
+unreleased range and drive a release through four ordered steps:
+
+1. **prepare** — build the change set from the unreleased commits using *your*
+   repository's release procedure. The prepared commit and tag are binding.
+2. **preflight** — prove publishability without publishing: build and package
+   for every destination, confirm the version is available, confirm the real
    publishing identity has permission. A failed check stops the release.
-3. **publish** — run the documented publication procedure and reconcile a partial
-   result from an earlier attempt rather than republishing blindly.
+3. **publish** — run the documented procedure, and reconcile a partial result
+   from an earlier attempt rather than republishing blindly.
 4. **verify** — independently check the published tag, the required workflow
    runs, the release assets and the registry artifacts before recording success.
 
-Cadence: a **daily** deadline after which unreleased commits are released; a
-**burst** of commits inside a window may trigger an early release, provided the
-**minimum gap** since the last release has passed and the branch has been
-**quiet** long enough; between those rules, a short read-only **triage** session
-decides whether the unreleased range needs anything promptly. Triage never blocks
-the daily deadline. `assets` and `workflows` name what verification requires.
+Cadence is a **daily deadline**, optionally accelerated by a **burst** of commits
+when the **minimum gap** has passed and the branch has been **quiet** long
+enough. Between those rules a short read-only **triage** session decides whether
+the unreleased range needs anything sooner. Triage never blocks the deadline.
 
-A failed attempt preserves local work and its failure evidence, and the attempt
-budget bounds repeated failures. The duty never weakens checks, force-pushes,
-moves or rewrites a published tag, deletes a published release, or changes the
-prepared commit during publication: a source, test, build or workflow repair
-returns to preparation instead.
+### When a release fails
 
-### Fixing a failed release
+A release that fails for a reason only a code change can fix used to wait for a
+person. Now, when the engine spends its attempt budget, Repo Bot repairs the
+cause on the branch, resets the budget and tries again — up to
+`release.escalation` rounds, through the same verified worktree and
+fast-forward path as any other repair.
 
-A release that fails for a reason only a change to the repository can fix would
-otherwise wait for a person. When the engine spends its own attempt budget, the
-bot does that person's job: it repairs the cause of the failure on the branch,
-resets the engine's budget, and tries again — up to `release.escalation` rounds.
-The repair goes through the same guardrails as a branch repair: a private
-worktree, the operator's `verify` command, a fast-forward push, and a prompt that
-forbids weakening a check or touching a published tag.
+It stops as soon as a repair publishes nothing, so an unfixable release ends with
+the failures it collected rather than an endless series of agent runs. A setup
+failure, such as an invalid agent command, is never "repaired": that is not a
+repository problem.
 
-The rounds stop as soon as a repair publishes nothing, so an unfixable release
-ends with the failures it collected rather than an endless series of agent runs.
-A setup failure, such as an invalid agent command, is never repaired: it is not a
-repository problem. The report names any repair commits it published.
-
-### Defaults
-
-The defaults are deliberately generous, because the point of the duty is that a
-release goes out:
+The budgets are deliberately generous, because the point is that the release goes
+out:
 
 | Budget | Default | Meaning |
 | --- | --- | --- |
 | `release.attempts` | 10 | Publication attempts before the engine reports exhausted. |
 | `release.escalation` | 5 | Repair-and-retry rounds after that. |
-| `max_repairs` | 10 | Agent attempts per failing branch revision, which also bounds the repairs a failed release can spend on one head. |
+| `max_repairs` | 10 | Agent attempts per failing branch revision (cap 25). |
 
 Lower them where agent runs are expensive; raise them where a missed release
 costs more.
 
-The duty keeps a checkout and a state directory of its own, beside this bot's.
-It shares neither with the repair worktrees; the two would fight over the same
-HEAD.
-
-## Layout
-
-| Path | Contents |
-| --- | --- |
-| `cmd/repo-bot` | The binary. Serves the bot over the network contract. |
-| `internal/repobot` | The bot: observation, branch health, repair, release, state. |
-| `internal/releasebot` | The release engine: cadence, preparation, preflight, publication and verification. |
-| `internal/botapi` | The bot contract (request, events, result) and its HTTP server/client. |
-| `internal/harness` | ACP harness catalog, download and launch. |
-| `internal/artifact`, `internal/osrun`, `internal/durable`, `internal/filelock`, `internal/pathcmp` | Helpers carried over from upstream: path safety and digests, process control, durable writes, locking. |
-| `internal/testplatform` | Test helper for platform-specific assertions. |
-
 ## Configuration
-
-The package's own fields are:
 
 | Field | Meaning |
 | --- | --- |
-| `remote`, `branch`, `directory`, `state_directory` | Private checkout and state. |
-| `instruction_files` | Repository instruction files handed to the agent. |
+| `remote`, `branch` | The repository to work on, and the branch it covers. |
+| `directory`, `state_directory` | Private checkout and durable state. |
+| `instruction_files` | Repository files handed to the agent, such as `AGENTS.md`. |
 | `agent` | ACP command, environment, model and effort. |
-| `github.host`, `github.repo` | Enterprise host, or a local mirror's GitHub repository. |
-| `timeout`, `poll` | Attempt budget and observation interval. |
-| `max_repairs` | Agent attempts allowed per failing revision (1–10). |
-| `verify` | Operator command that must pass before a repair is published. |
+| `github.host`, `github.repo` | Enterprise host, or the repository's `owner/name`. |
+| `timeout`, `poll` | Per-attempt budget and observation interval. |
+| `max_repairs` | Agent attempts per failing revision (1–25). |
+| `verify` | Command that must pass before a repair is published. |
 | `dry_run` | Commit a repair locally without publishing it. |
-| `release` | The release duty. Absent or disabled, the bot never publishes. |
+| `release` | The release duty; absent or disabled, nothing is ever published. |
 
 The `release` block:
 
 | Field | Meaning |
 | --- | --- |
-| `enabled` | Turns the duty on. The only required field. |
-| `initial_ref` | Released commit when the repository has no release to discover. |
-| `attempts` | Publication attempts before the duty reports exhausted. |
-| `escalation` | Repair-and-retry rounds after that, before giving up. |
+| `enabled` | Turn the duty on. |
+| `initial_ref` | Released commit to start from when there is no release to discover. |
+| `attempts`, `escalation` | Retry budgets, above. |
 | `daily`, `minimum_gap`, `quiet`, `burst_window`, `burst` | Cadence. |
 | `triage` | Let a read-only session decide whether an early release is warranted. |
-| `preflight` | The operator's publishability command. |
-| `workflows`, `assets` | What verification requires before a release counts. |
+| `preflight` | Publishability command run before publishing. |
+| `workflows`, `assets` | What must exist for a release to count as verified. |
 
-Defaults: a 1-hour attempt budget, observation every 15 minutes, and at most 3
-repair attempts per revision. The bot holds an agent slot only while repairing
-or releasing; inventory runs without one.
+Defaults: a one-hour attempt budget, an observation every fifteen minutes, ten
+repair attempts per revision, and the release duty off. The release engine keeps
+a checkout and a state directory of its own, so its work branch never fights the
+repair worktrees over `HEAD`.
 
-## Build and test
+See [`internal/repobot/repo-bot.example.json`](internal/repobot/repo-bot.example.json)
+for a complete file.
+
+## Development
 
 ```sh
 make build     # bin/repo-bot
 make test      # go test -race ./...
 make check     # race tests and vet
+make image     # container image
 ```
 
-Tests use local Git fixtures and simulated GitHub and ACP outcomes; they never
-run a paid model or push to a live repository.
+Tests use local Git fixtures and simulated GitHub and ACP outcomes. They never
+call a live GitHub repository, run a paid model, or publish anything, which is
+what makes the suite safe to run on a fork's pull request.
 
-## Roadmap
+```
+cmd/repo-bot          the binary: watch mode, or the network contract
+internal/repobot      observation, branch health, repair, release, state
+internal/releasebot   the release engine: cadence, preflight, publication, verification
+internal/botapi       the bot contract and its HTTP server and client
+internal/harness      ACP harness catalog, download and launch
+```
 
-Done: the release duty, lifted from Brokk Town's `release-bot` and folded in as
-this bot's third duty.
+## Origin
 
-Next: a released version, so the binary carries a real version identity (see
-[RELEASING.md](RELEASING.md)), and CI publishing the image and archives.
+Repo Bot began as a standalone project, was developed inside
+[Brokk Town](https://github.com/BrokkAi/brokk-town) as `bots/repo-bot`, and now
+continues here on its own. The pre-monorepo tree is preserved at the
+`legacy/pre-monorepo` tag. The release engine is lifted from Brokk Town's
+`release-bot`.
 
 ## License
 
-MIT. See [LICENSE](LICENSE) and [NOTICE](NOTICE) for origin and third-party
-attribution. This bot began as the standalone `BrokkAi/repo-bot`, was developed
-inside Brokk Town, and now continues here.
+MIT. See [LICENSE](LICENSE) and [NOTICE](NOTICE). The ACP registry snapshot in
+`internal/harness/registry.json` and the `acp-go` dependency keep their
+Apache-2.0 terms; everything else here is MIT.
