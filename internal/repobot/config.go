@@ -225,6 +225,9 @@ func (c Config) resolved() (Config, error) {
 // but must not attempt a repair. Observation needs no agent and no checkout.
 func (c Config) InventoryOnly() bool { return len(c.Agent.Command) == 0 || c.Agent.Command[0] == "" }
 
+// releaseEnabled reports whether the release duty is configured on.
+func (c Config) releaseEnabled() bool { return c.Release != nil && c.Release.Enabled }
+
 func (c Config) Validate() error {
 	return c.validate(false)
 }

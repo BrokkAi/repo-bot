@@ -7,7 +7,9 @@ the product overview.
 
 ## What it does
 
-One run has three duties.
+One service run has three duties. A standalone `watch` runs **branch health**
+and, when enabled, **release**; it skips the inventory, which exists for the
+service's view of the repository.
 
 **inventory** — a complete observation of the repository: the branch this bot
 covers, its exact head, every issue, pull request and release, the commits the

@@ -7,9 +7,14 @@ import (
 	"time"
 )
 
-// Request is what Town asks for: one complete observation of the repository,
-// and the branch-health duty that goes with it.
+// Request is what a caller asks for: the branch-health duty, the repository
+// inventory Town uses, and any release ancestry it still needs.
 type Request struct {
+	// SkipInventory runs the branch duties alone. The repository's issues,
+	// pulls, releases and release ancestry are not read. A standalone watch
+	// never needs them: the inventory belongs to Town, and the release duty
+	// discovers its own range.
+	SkipInventory   bool
 	InventorySince  *time.Time
 	InventoryBranch string
 	// SinceHead is the branch head Town last observed. The inventory names the
@@ -20,8 +25,10 @@ type Request struct {
 }
 
 // Run observes the repository and, when the branch it covers is failing its
-// checks, repairs it. The inventory is reported even when the repair does not
-// land: Town's view of the repository must not depend on an agent.
+// checks, repairs it. A full run reports the inventory even when the repair
+// does not land: Town's view of the repository must not depend on an agent. A
+// SkipInventory run reads only the covered branch and never pays for the
+// inventory Town alone uses.
 func Run(ctx context.Context, cfg Config, request Request, agent Agent, log *slog.Logger) (Result, error) {
 	if err := cfg.validate(true); err != nil {
 		return Result{}, err
@@ -39,6 +46,24 @@ func Run(ctx context.Context, cfg Config, request Request, agent Agent, log *slo
 	}
 	report := observe(ctx)
 	gh := githubClient{config: cfg}
+	if request.SkipInventory {
+		inventory, err := gh.head(ctx)
+		if err != nil {
+			return Result{}, fmt.Errorf("read repository branch: %w", err)
+		}
+		cfg.Branch = inventory.Branch
+		gh.config = cfg
+		report(Progress{Phase: "checking", Task: "Reading checks on " + cfg.Branch})
+		health, err := assess(ctx, cfg, gh, agent, inventory.Head, log)
+		if err != nil {
+			return Result{Inventory: &inventory, SkipInventory: true}, err
+		}
+		result := Result{Inventory: &inventory, Health: health, SkipInventory: true}
+		// The release duty has its own repository discovery, so a watch that
+		// skips the inventory still ships a due release.
+		result.Release, err = shipRelease(ctx, cfg, log)
+		return result, err
+	}
 	report(Progress{Phase: "inventorying", Task: "Reading " + cfg.GitHubRepo()})
 	inventory, err := gh.snapshotSince(ctx, request.InventorySince, request.InventoryBranch)
 	if err != nil {

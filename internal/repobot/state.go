@@ -52,7 +52,11 @@ type Observation struct {
 	OpenPulls  int       `json:"open_pulls"`
 	Releases   int       `json:"releases"`
 	NewCommits int       `json:"new_commits,omitempty"`
-	Error      string    `json:"error,omitempty"`
+	// InventoryRead reports that this observation read the repository's issues,
+	// pulls and releases. It is not persisted: a watch that skips the inventory
+	// has zero counts, and a saved full observation still carries its counts.
+	InventoryRead bool   `json:"-"`
+	Error         string `json:"error,omitempty"`
 }
 
 const maxHistory = 100

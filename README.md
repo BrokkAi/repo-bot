@@ -20,7 +20,7 @@ to whichever agent you point it at, and needs no server, database or dashboard.
 
 ```console
 $ repo-bot watch --config repo-bot.json
-INFO Observed repository repository=acme/api branch=main head=ca69756a open_issues=3 open_pulls=1 releases=12 new_commits=2
+INFO Observed repository repository=acme/api branch=main head=ca69756a
 INFO Branch health state=repaired failing="[build test]" pushed=8d41f0c2
 ```
 
@@ -43,6 +43,10 @@ the attempt instead of being worked around.
 | **Inventory** | One complete observation of the branch: its exact head, every issue, pull request and release, the commits gained since the last look, and proof of which commits a published release already contains. A partial read is an error, never a half-truth. |
 | **Branch health** | Reads the checks GitHub reports on the head. When they fail: one agent attempt in a private worktree at that exact revision, your `verify` command, then a fast-forward push. |
 | **Release** *(opt-in)* | Watches the unreleased range and drives a release through preparation, preflight, publication and independent verification. If it fails, repair and retry — up to a configurable budget. |
+
+A standalone `watch` runs branch health against the branch it covers, plus the
+release duty when it is enabled. The inventory is what the managed service
+consumes; `watch` does not read it.
 
 ```mermaid
 flowchart LR
@@ -111,7 +115,7 @@ single time and exit, which is what you want from cron or a Kubernetes CronJob.
 
 ```
 $ repo-bot watch --repo BrokkAi/repo-bot --verify "make check" --once
-INFO Observed repository repository=BrokkAi/repo-bot branch=main head=ff65dd68 open_issues=0 open_pulls=0 releases=4 new_commits=0
+INFO Observed repository repository=BrokkAi/repo-bot branch=main head=ff65dd68
 INFO Branch health state=green
 ```
 

@@ -22,4 +22,7 @@ type Result struct {
 	Inventory *Inventory     `json:"inventory,omitempty"`
 	Health    *BranchHealth  `json:"health,omitempty"`
 	Release   *ReleaseReport `json:"release,omitempty"`
+	// SkipInventory reports that Inventory carries only the branch head. The
+	// repository's issues, pulls and releases were not read.
+	SkipInventory bool `json:"-"`
 }

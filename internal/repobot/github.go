@@ -39,6 +39,67 @@ func (g githubClient) api(ctx context.Context, method, path string, out any) err
 
 func (g githubClient) path(suffix string) string { return "repos/" + g.config.GitHubRepo() + suffix }
 
+// readDefaultBranch records the repository's default branch and the branch this
+// client covers. An explicitly configured branch wins; an empty one follows
+// GitHub's default and must be usable.
+func (g githubClient) readDefaultBranch(ctx context.Context, out *Inventory) error {
+	var metadata struct {
+		Branch string `json:"default_branch"`
+	}
+	if err := g.api(ctx, "GET", "repos/"+g.config.GitHubRepo(), &metadata); err != nil {
+		return err
+	}
+	out.DefaultBranch = metadata.Branch
+	out.Branch = g.config.Branch
+	if out.Branch == "" {
+		out.Branch = metadata.Branch
+		if !validBranch(out.Branch) {
+			return fmt.Errorf("GitHub reported an unusable default branch %q; configure a branch explicitly", out.Branch)
+		}
+	}
+	return nil
+}
+
+// readHead records the exact head of the covered branch.
+func (g githubClient) readHead(ctx context.Context, out *Inventory) error {
+	var branch struct {
+		Commit struct {
+			SHA string `json:"sha"`
+		} `json:"commit"`
+	}
+	if err := g.api(ctx, "GET", g.path("/branches/"+url.PathEscape(out.Branch)), &branch); err != nil {
+		return err
+	}
+	out.Head = branch.Commit.SHA
+	if !SHA(out.Head) {
+		return errors.New("GitHub reported no usable branch head")
+	}
+	return nil
+}
+
+// resolveBranch reads the default branch and the covered branch's head.
+func (g githubClient) resolveBranch(ctx context.Context, out *Inventory) error {
+	if err := g.readDefaultBranch(ctx, out); err != nil {
+		return err
+	}
+	return g.readHead(ctx, out)
+}
+
+// head reads only the covered branch's head. It is the whole repository read a
+// run that skips the inventory needs: no issues, pulls, releases or ancestry.
+func (g githubClient) head(ctx context.Context) (Inventory, error) {
+	out := Inventory{StartedAt: time.Now().UTC(), Branch: g.config.Branch}
+	if out.Branch == "" {
+		if err := g.readDefaultBranch(ctx, &out); err != nil {
+			return out, err
+		}
+	}
+	if err := g.readHead(ctx, &out); err != nil {
+		return out, err
+	}
+	return out, nil
+}
+
 func pages[T any](ctx context.Context, g githubClient, path string) ([]T, error) {
 	all := []T{}
 	join := "?"
@@ -67,31 +128,8 @@ func (g githubClient) snapshot(ctx context.Context) (Inventory, error) {
 
 func (g githubClient) snapshotSince(ctx context.Context, since *time.Time, previousBranch string) (Inventory, error) {
 	out := Inventory{StartedAt: time.Now().UTC()}
-	var metadata struct {
-		Branch string `json:"default_branch"`
-	}
-	if err := g.api(ctx, "GET", "repos/"+g.config.GitHubRepo(), &metadata); err != nil {
+	if err := g.resolveBranch(ctx, &out); err != nil {
 		return out, err
-	}
-	out.DefaultBranch = metadata.Branch
-	out.Branch = g.config.Branch
-	if out.Branch == "" {
-		out.Branch = metadata.Branch
-		if !validBranch(out.Branch) {
-			return out, fmt.Errorf("GitHub reported an unusable default branch %q; configure a branch explicitly", out.Branch)
-		}
-	}
-	var branch struct {
-		Commit struct {
-			SHA string `json:"sha"`
-		} `json:"commit"`
-	}
-	if err := g.api(ctx, "GET", g.path("/branches/"+url.PathEscape(out.Branch)), &branch); err != nil {
-		return out, err
-	}
-	out.Head = branch.Commit.SHA
-	if !SHA(out.Head) {
-		return out, errors.New("GitHub reported no usable branch head")
 	}
 	var err error
 	// A branch change, stale/future cursor or missing baseline requires a full

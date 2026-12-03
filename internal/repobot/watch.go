@@ -10,10 +10,9 @@ import (
 	"github.com/BrokkAi/acp-go/runner"
 )
 
-// Watch runs the bot on its own: it observes the repository every poll
-// interval, repairing a failing branch as Town's runs would, and logs and saves
-// what each observation found. Each run names the commits gained since the
-// previous one.
+// Watch runs the bot on its own: it checks the covered branch every poll
+// interval, repairing a failing branch as Town's runs would, and runs the
+// release duty when it is enabled. It logs and saves what each run found.
 func Watch(ctx context.Context, cfg Config, log *slog.Logger, once bool) error {
 	if log == nil {
 		log = slog.Default()
@@ -56,16 +55,13 @@ func Watch(ctx context.Context, cfg Config, log *slog.Logger, once bool) error {
 	}
 	ctx = WithProgress(ctx, report)
 	report(Progress{Phase: "starting", Task: "Loading saved observations"})
-	since := ""
-	if n := len(observations); n > 0 {
-		since = observations[n-1].Head
-	}
+	// A standalone watch never needs Town's repository inventory. Branch
+	// health is the whole job, plus the release duty when it is enabled; the
+	// inventory would cost a request per page and one ancestry proof per
+	// merged pull request for data nothing here reads.
 	for {
-		result, err := Run(ctx, cfg, Request{SinceHead: since}, nil, log)
+		result, err := Run(ctx, cfg, watchRequest(), nil, log)
 		o := observation(result, err)
-		if o.Head != "" {
-			since = o.Head
-		}
 		logObservation(log, cfg, o)
 		if ctx.Err() == nil {
 			var saveErr error
@@ -107,20 +103,36 @@ func Watch(ctx context.Context, cfg Config, log *slog.Logger, once bool) error {
 	}
 }
 
+// watchRequest names the scope a standalone watch asks for: the branch duties,
+// without Town's repository inventory.
+func watchRequest() Request {
+	return Request{SkipInventory: true}
+}
+
 // observation summarizes one run for the saved history.
 func observation(result Result, err error) Observation {
 	o := Observation{At: time.Now().UTC()}
 	if inventory := result.Inventory; inventory != nil {
-		o.Head, o.Releases, o.NewCommits = inventory.Head, len(inventory.Releases), len(inventory.Commits)
-		for _, i := range inventory.Issues {
-			if i.State == "open" && len(i.Pull) == 0 {
-				o.OpenIssues++
+		o.Head = inventory.Head
+		if !result.SkipInventory {
+			o.InventoryRead = true
+			o.Releases = len(inventory.Releases)
+			o.NewCommits = len(inventory.Commits)
+			for _, i := range inventory.Issues {
+				if i.State == "open" && len(i.Pull) == 0 {
+					o.OpenIssues++
+				}
+			}
+			for _, p := range inventory.Pulls {
+				if p.State == "open" {
+					o.OpenPulls++
+				}
 			}
 		}
-		for _, p := range inventory.Pulls {
-			if p.State == "open" {
-				o.OpenPulls++
-			}
+	}
+	if o.Head == "" {
+		if health := result.Health; health != nil {
+			o.Head = health.Head
 		}
 	}
 	if health := result.Health; health != nil {
@@ -134,7 +146,11 @@ func observation(result Result, err error) Observation {
 
 func logObservation(log *slog.Logger, cfg Config, o Observation) {
 	if o.Head != "" {
-		log.Info("Observed repository", "repository", cfg.GitHubRepo(), "branch", cfg.Branch, "head", short(o.Head), "open_issues", o.OpenIssues, "open_pulls", o.OpenPulls, "releases", o.Releases, "new_commits", o.NewCommits)
+		attrs := []any{"repository", cfg.GitHubRepo(), "branch", cfg.Branch, "head", short(o.Head)}
+		if o.InventoryRead {
+			attrs = append(attrs, "open_issues", o.OpenIssues, "open_pulls", o.OpenPulls, "releases", o.Releases, "new_commits", o.NewCommits)
+		}
+		log.Info("Observed repository", attrs...)
 	}
 	if o.Health != "" {
 		attrs := []any{"state", o.Health}

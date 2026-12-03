@@ -57,12 +57,21 @@ func history(observations []Observation, p Progress) Progress {
 	if n := len(observations); n > 0 {
 		last := observations[n-1]
 		p.Counts.Health = observationStatus(last)
-		p.Counts.OpenIssues, p.Counts.OpenPulls, p.Counts.Releases = last.OpenIssues, last.OpenPulls, last.Releases
+		if last.hasInventory() {
+			p.Counts.OpenIssues, p.Counts.OpenPulls, p.Counts.Releases = last.OpenIssues, last.OpenPulls, last.Releases
+		}
 		if p.Commit == "" {
 			p.Commit = last.Head
 		}
 	}
 	return p
+}
+
+// hasInventory reports whether this observation carries repository counts.
+// InventoryRead is not persisted, so a saved full observation proves the
+// inventory was read by its non-zero counts instead.
+func (o Observation) hasInventory() bool {
+	return o.InventoryRead || o.OpenIssues > 0 || o.OpenPulls > 0 || o.Releases > 0 || o.NewCommits > 0
 }
 
 func observationStatus(o Observation) string {
@@ -76,7 +85,10 @@ func observationTitle(o Observation) string {
 	if o.Head == "" {
 		return o.At.Local().Format("Jan 02 15:04") + " · " + o.Error
 	}
-	title := fmt.Sprintf("%s · %s · %d issues · %d PRs", o.At.Local().Format("Jan 02 15:04"), short(o.Head), o.OpenIssues, o.OpenPulls)
+	title := fmt.Sprintf("%s · %s", o.At.Local().Format("Jan 02 15:04"), short(o.Head))
+	if o.hasInventory() {
+		title += fmt.Sprintf(" · %d issues · %d PRs", o.OpenIssues, o.OpenPulls)
+	}
 	if o.NewCommits > 0 {
 		title += fmt.Sprintf(" · +%d commits", o.NewCommits)
 	}
@@ -89,7 +101,10 @@ func observationTitle(o Observation) string {
 func observationDetails(o Observation) string {
 	sections := []string{"Observed\n" + o.At.Local().Format("2006-01-02 15:04:05")}
 	if o.Head != "" {
-		sections = append(sections, fmt.Sprintf("Branch head\n%s\n\nRepository\n%d open issues · %d open pull requests · %d releases · %d new commits", o.Head, o.OpenIssues, o.OpenPulls, o.Releases, o.NewCommits))
+		sections = append(sections, "Branch head\n"+o.Head)
+		if o.hasInventory() {
+			sections = append(sections, fmt.Sprintf("Repository\n%d open issues · %d open pull requests · %d releases · %d new commits", o.OpenIssues, o.OpenPulls, o.Releases, o.NewCommits))
+		}
 	}
 	if o.Health != "" {
 		sections = append(sections, "Health\n"+strings.ToUpper(o.Health))

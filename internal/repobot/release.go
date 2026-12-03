@@ -23,7 +23,7 @@ const defaultEscalations = 5
 // sharing the bot's directory would let the two state files overwrite each
 // other.
 func releaseConfig(cfg Config) (releasebot.Config, bool) {
-	if cfg.Release == nil || !cfg.Release.Enabled {
+	if !cfg.releaseEnabled() {
 		return releasebot.Config{}, false
 	}
 	rc := releasebot.DefaultConfig()
