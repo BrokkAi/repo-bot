@@ -1,0 +1,7 @@
+[Build]
+ImageTag=localhost/repo-bot-agent:local
+File=Containerfile
+SetWorkingDirectory=unit
+
+[Service]
+TimeoutStartSec=900

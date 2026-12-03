@@ -1,0 +1,24 @@
+# Syntax: podman build -t localhost/repo-bot-agent:local deploy/podman
+#
+# The upstream image supplies repo-bot, git and gh. This layer adds the ACP
+# agent and the tools needed by the sample verify command.
+ARG REPO_BOT_IMAGE=ghcr.io/brokkai/repo-bot:v0.5.1
+FROM ${REPO_BOT_IMAGE}
+
+ARG CODEX_ACP_VERSION=1.11.0
+
+USER root
+RUN apk add --no-cache bash make nodejs npm \
+ && npm install -g "@agentclientprotocol/codex-acp@${CODEX_ACP_VERSION}" \
+ && npm cache clean --force \
+ && mkdir -p /etc/repo-bot \
+ && git config --system \
+      credential.https://github.com.helper '!gh auth git-credential'
+
+# Add the compiler, runtime and package tools used by the repository's verify
+# command here. For example:
+#
+# RUN apk add --no-cache go gcc musl-dev
+
+ENV NO_BROWSER=1
+USER bot

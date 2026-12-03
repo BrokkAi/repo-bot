@@ -87,6 +87,11 @@ docker run --rm -e GH_TOKEN -v repo-bot-data:/data ghcr.io/brokkai/repo-bot:late
 The volume matters: the checkout and the saved observations live under the data
 root, and a container without one rediscovers everything on every start.
 
+For a rootless Podman deployment with Quadlet, a local image build, the Codex
+ACP agent, Podman secrets and a persistent data volume, see
+[`deploy/podman/README.md`](deploy/podman/README.md). That example runs one
+repository in unattended `watch` mode.
+
 ## Quick start
 
 No configuration file. Authenticate `gh` once — Repo Bot reads GitHub through

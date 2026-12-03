@@ -1,0 +1,25 @@
+[Unit]
+Description=Repo Bot unattended branch repair
+Wants=network-online.target
+After=network-online.target
+
+[Container]
+Image=repo-bot.build
+ContainerName=repo-bot
+Exec=watch --config /etc/repo-bot/repo-bot.json
+ReadOnly=true
+DropCapability=all
+NoNewPrivileges=true
+Volume=repo-bot-data:/data:U,Z
+Volume=%h/.config/repo-bot/repo-bot.json:/etc/repo-bot/repo-bot.json:ro,Z
+Secret=repo-bot-gh,type=env,target=GH_TOKEN
+Secret=repo-bot-openai,type=env,target=OPENAI_API_KEY
+
+[Service]
+Restart=always
+RestartSec=30s
+TimeoutStartSec=900
+TimeoutStopSec=90s
+
+[Install]
+WantedBy=default.target

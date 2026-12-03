@@ -1,0 +1,20 @@
+{
+  "remote": "https://github.com/OWNER/REPO.git",
+  "branch": "main",
+  "directory": "/data/checkout",
+  "state_directory": "/data/state",
+  "timeout": "1h",
+  "poll": "15m",
+  "max_repairs": 3,
+  "verify": ["make", "check"],
+  "instruction_files": ["AGENTS.md", "README.md"],
+  "agent": {
+    "command": ["codex-acp"],
+    "auth_method": "api-key",
+    "mode": "agent"
+  },
+  "github": {
+    "host": "github.com",
+    "repo": "OWNER/REPO"
+  }
+}
