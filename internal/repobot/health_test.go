@@ -249,6 +249,41 @@ func TestUnchangedBranchDoesNotCancelARepair(t *testing.T) {
 	}
 }
 
+func TestARepairDoesNotCancelItsOwnPublish(t *testing.T) {
+	origin, head := originRepository(t)
+	root := t.TempDir()
+	cfg := DefaultConfig()
+	cfg.Remote = origin
+	cfg.Branch = "main"
+	cfg.Directory = filepath.Join(root, "checkout")
+	cfg.StateDirectory = filepath.Join(root, "state")
+	cfg.GitHub.Repo = "acme/orchard"
+	cfg.Verify = []string{"test", "-f", "fixed.txt"}
+	cfg.Poll = Duration(5 * time.Millisecond)
+	// The post-receive hook runs after the push updates the branch but before
+	// git push returns. Watching the branch during that window used to make
+	// the repair mistake its own commit for a competing one and cancel its
+	// own push.
+	hook := filepath.Join(origin, ".git", "hooks", "post-receive")
+	if err := os.WriteFile(hook, []byte("#!/bin/sh\nsleep 0.2\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	red := &verdict{result: Checks{State: healthRed, Failing: []Check{{Name: "build", Conclusion: "failure"}}}}
+	agent := agentFunc(func(context.Context, string) (string, error) {
+		return "", os.WriteFile(filepath.Join(cfg.Directory+"-repairs", "branch", "fixed.txt"), []byte("repaired\n"), 0o600)
+	})
+	health, err := assess(context.Background(), cfg, red, agent, head, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if health.State != healthRepaired || !SHA(health.Pushed) {
+		t.Fatalf("a repair that publishes its own commit must not be canceled: %+v", health)
+	}
+	if published := gitOutput(t, origin, "rev-parse", "refs/heads/main"); published != health.Pushed {
+		t.Fatalf("branch is at %s, expected the repair %s", published, health.Pushed)
+	}
+}
+
 func TestPRModeDoesNotPublishAStaleRepair(t *testing.T) {
 	origin, head := originRepository(t)
 	root := t.TempDir()
