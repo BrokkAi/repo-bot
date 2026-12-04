@@ -144,6 +144,10 @@ func shipReleased(ctx context.Context, cfg Config, log *slog.Logger, duty releas
 	// is about to establish it.
 	before, _ := releasebot.ReadState(rc)
 	report := observe(ctx)
+	// The release engine reports its own phases and tasks. Forwarding them
+	// keeps the live display honest during a long preparation or preflight
+	// instead of repeating the duty's opening label for the whole run.
+	checkCtx := releasebot.WithProgress(ctx, releaseProgress(report))
 	rounds := escalations(cfg)
 
 	var (
@@ -155,7 +159,7 @@ func shipReleased(ctx context.Context, cfg Config, log *slog.Logger, duty releas
 		if round == 0 {
 			report(Progress{Phase: "releasing", Task: "Checking for an unreleased change"})
 		}
-		runErr = duty.check(ctx, rc, log)
+		runErr = duty.check(checkCtx, rc, log)
 		if runErr == nil {
 			break
 		}
@@ -213,6 +217,17 @@ func shipReleased(ctx context.Context, cfg Config, log *slog.Logger, duty releas
 		out.Repairs = repairs
 	}
 	return out, runErr
+}
+
+// releaseProgress adapts release engine progress to the bot's live status.
+// Saving state emits an empty phase; that must not blank a useful label.
+func releaseProgress(report func(Progress)) func(releasebot.Progress) {
+	return func(p releasebot.Progress) {
+		if p.Phase == "" && p.Task == "" {
+			return
+		}
+		report(Progress{Phase: p.Phase, Task: p.Task, Commit: p.Commit})
+	}
 }
 
 // repairFailedRelease repairs the branch at its current head for the reported

@@ -486,3 +486,25 @@ func hasDNS(names []string, want string) bool {
 	}
 	return false
 }
+
+func TestDashboardShowsHowLongAReleaseStepHasRun(t *testing.T) {
+	server := &Server{Source: func(context.Context) (any, error) {
+		return map[string]any{"repo": "acme/orchard", "branch": "main"}, nil
+	}}
+	httpServer := httptest.NewServer(server.Handler())
+	defer httpServer.Close()
+	_, body := get(t, httpServer.URL+"/")
+	for _, want := range []string{
+		`function elapsed(value)`,
+		`elapsed(live.since)`,
+		`elapsed(release.started)`,
+		`"attempt " + release.tries`,
+		`"started " + when(release.started)`,
+		`release.work_branch`,
+		`setInterval(`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("the dashboard must show elapsed release time, missing %q", want)
+		}
+	}
+}

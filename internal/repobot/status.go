@@ -29,12 +29,14 @@ type Status struct {
 }
 
 // LiveStatus is the phase the current watch run is in. It is process-local and
-// disappears when the watch stops.
+// disappears when the watch stops. Since is when this phase and task began, so
+// a client can show how long an otherwise quiet step has been running.
 type LiveStatus struct {
 	Phase  string    `json:"phase,omitempty"`
 	Task   string    `json:"task,omitempty"`
 	Commit string    `json:"commit,omitempty"`
 	WakeAt time.Time `json:"wake_at,omitempty"`
+	Since  time.Time `json:"since,omitempty"`
 }
 
 // ReleaseStatus summarizes the release duty's durable state.
@@ -46,6 +48,8 @@ type ReleaseStatus struct {
 	URL        string    `json:"url,omitempty"`
 	Detail     string    `json:"detail,omitempty"`
 	Tries      int       `json:"tries,omitempty"`
+	Started    time.Time `json:"started,omitempty"`
+	WorkBranch string    `json:"work_branch,omitempty"`
 	ReleasedAt time.Time `json:"released_at,omitempty"`
 }
 
@@ -68,8 +72,16 @@ var liveState struct {
 
 func setLiveStatus(progress Progress) {
 	liveState.Lock()
+	since := time.Now().UTC()
+	// Repeated reports for the same phase are progress heartbeats, not a new
+	// step; keeping the first timestamp makes the elapsed time meaningful.
+	if current := liveState.value; current != nil && current.Phase == progress.Phase &&
+		current.Task == progress.Task && !current.Since.IsZero() {
+		since = current.Since
+	}
 	liveState.value = &LiveStatus{
 		Phase: progress.Phase, Task: progress.Task, Commit: progress.Commit, WakeAt: progress.WakeAt,
+		Since: since,
 	}
 	liveState.Unlock()
 	notifyStatusChanged()
@@ -216,6 +228,8 @@ func releaseStatusFor(ctx context.Context, cfg Config, head string) *ReleaseStat
 	if state.Job != nil {
 		status.Status = "pending"
 		status.Tries = state.Job.Tries
+		status.Started = state.Job.Started
+		status.WorkBranch = state.Job.WorkBranch
 		status.Detail = firstNonEmpty(state.Job.SetupFailure, state.Job.Failure, state.Job.Interruption, state.Job.Phase)
 		if state.Job.Plan != nil {
 			status.Tag, status.Commit = state.Job.Plan.Tag, state.Job.Plan.Commit

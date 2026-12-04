@@ -98,9 +98,10 @@ func TestStatusSnapshotReportsAPendingRelease(t *testing.T) {
 	if err := os.MkdirAll(rc.StateDirectory, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	started := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
 	state := map[string]any{
 		"format": 1, "remote": rc.Remote, "branch": rc.Branch, "directory": rc.Directory,
-		"job": map[string]any{"target": "abc", "started": time.Now().UTC().Format(time.RFC3339), "tries": 3, "phase": "preparing", "failure": "publish failed"},
+		"job": map[string]any{"target": "abc", "started": started.Format(time.RFC3339), "tries": 3, "phase": "preparing", "failure": "publish failed", "work_branch": "brb/release-test"},
 	}
 	data, _ := json.Marshal(state)
 	if err := os.WriteFile(filepath.Join(rc.StateDirectory, "state.json"), data, 0o600); err != nil {
@@ -112,6 +113,12 @@ func TestStatusSnapshotReportsAPendingRelease(t *testing.T) {
 	}
 	if status.Release.Status != "pending" || status.Release.Tries != 3 || status.Release.Detail != "publish failed" {
 		t.Fatalf("release = %+v", status.Release)
+	}
+	if !status.Release.Started.Equal(started) {
+		t.Fatalf("release started = %v, want %v", status.Release.Started, started)
+	}
+	if status.Release.WorkBranch != "brb/release-test" {
+		t.Fatalf("release work branch = %q", status.Release.WorkBranch)
 	}
 }
 
@@ -148,6 +155,26 @@ func TestStatusSnapshotIncludesLiveProgress(t *testing.T) {
 	}
 	if status.Live == nil || status.Live.Phase != "repairing" || status.Live.Commit != "deadbeef" {
 		t.Fatalf("live = %+v", status.Live)
+	}
+}
+
+func TestLiveStatusTracksWhenTheCurrentPhaseStarted(t *testing.T) {
+	setLiveStatus(Progress{Phase: "preparing", Task: "Preparing release"})
+	defer clearLiveStatus()
+	first := currentLiveStatus()
+	if first == nil || first.Since.IsZero() {
+		t.Fatalf("live status = %+v", first)
+	}
+	time.Sleep(10 * time.Millisecond)
+	setLiveStatus(Progress{Phase: "preparing", Task: "Preparing release"})
+	again := currentLiveStatus()
+	if again == nil || !again.Since.Equal(first.Since) {
+		t.Fatalf("a repeated phase reset its start time: %+v -> %+v", first, again)
+	}
+	setLiveStatus(Progress{Phase: "validating", Task: "Checking publication prerequisites"})
+	next := currentLiveStatus()
+	if next == nil || !next.Since.After(first.Since) {
+		t.Fatalf("a new phase kept the old start time: %+v -> %+v", first, next)
 	}
 }
 

@@ -195,13 +195,16 @@ repo-bot watch --config repo-bot.json --ui-http
 `--ui-http` cannot be combined with `--ui-cert` or `--ui-key`.
 
 It shows the covered branch, current head, health and failing checks, repair
-attempts, the release duty's state, and the last twenty observations. The page
-subscribes to `/api/status/stream`, which sends the whole snapshot as a
-server-sent event whenever the live phase or saved state changes; the browser
-reconnects on its own after the bot restarts. `/api/status` returns the same
-snapshot as plain JSON for scripts, and `/healthz` answers over the same listener
-for a liveness probe. The dashboard never writes state and has no
-authentication, which is why the default binds loopback.
+attempts, the release duty's state, work branch and how long its current step
+has been running, and the last twenty observations. The live line follows release work
+through preparation, validation and publication, so a long preflight reports its
+actual phase instead of the label the duty started with. The page subscribes to
+`/api/status/stream`, which sends the whole snapshot as a server-sent event
+whenever the live phase or saved state changes; the browser reconnects on its
+own after the bot restarts. `/api/status` returns the same snapshot as plain JSON
+for scripts, and `/healthz` answers over the same listener for a liveness probe.
+The dashboard never writes state and has no authentication, which is why the
+default binds loopback.
 
 In a container the default loopback listener is not reachable from outside;
 listen on all interfaces and publish only the host's loopback:

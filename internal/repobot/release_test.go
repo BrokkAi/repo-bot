@@ -2,9 +2,13 @@ package repobot
 
 import (
 	"context"
+	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/BrokkAi/repo-bot/internal/releasebot"
 )
 
 func TestReleaseDutyIsOffUnlessEnabled(t *testing.T) {
@@ -103,5 +107,61 @@ func TestShipReleaseIsInertWhenDisabled(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(cfg.StateDirectory, "release")); !os.IsNotExist(err) {
 		t.Fatalf("a disabled release duty created state: %v", err)
+	}
+}
+
+func TestReleaseProgressReachesTheLiveStatus(t *testing.T) {
+	origin, base := originRepository(t)
+	commitTo(t, origin, "next release")
+	cfg := workspace(t)
+	cfg.Remote = origin
+	cfg.Branch = "main"
+	cfg.GitHub.Repo = ""
+	cfg.Release = &ReleaseConfig{Enabled: true, InitialRef: base}
+	cfg, err := cfg.resolved()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var phases []string
+	ctx := WithProgress(context.Background(), func(p Progress) {
+		if p.Phase != "" {
+			phases = append(phases, p.Phase)
+		}
+	})
+	duty := releaseDuty{check: func(ctx context.Context, rc releasebot.Config, _ *slog.Logger) error {
+		return releasebot.RunWithAgent(ctx, rc, nil, true, false, failingReleaseAgent{})
+	}}
+	if _, err := shipReleased(ctx, cfg, nil, duty); err == nil {
+		t.Fatal("the failing release agent must fail the check")
+	}
+	seen := map[string]bool{}
+	for _, phase := range phases {
+		seen[phase] = true
+	}
+	for _, want := range []string{"fetching", "preparing"} {
+		if !seen[want] {
+			t.Fatalf("live phases = %v, missing %q", phases, want)
+		}
+	}
+}
+
+type failingReleaseAgent struct{}
+
+func (failingReleaseAgent) Execute(context.Context, string) (releasebot.Result, error) {
+	return releasebot.Result{}, errors.New("agent unavailable")
+}
+
+func (failingReleaseAgent) Triage(context.Context, string) (releasebot.TriageDecision, error) {
+	return releasebot.TriageDecision{}, errors.New("triage unavailable")
+}
+
+func TestReleaseProgressIgnoresStateSaves(t *testing.T) {
+	var got []Progress
+	bridge := releaseProgress(func(p Progress) { got = append(got, p) })
+	bridge(releasebot.Progress{})
+	bridge(releasebot.Progress{Phase: "validating", Task: "Checking publication prerequisites", Commit: "abc"})
+	if len(got) != 1 || got[0].Phase != "validating" || got[0].Task != "Checking publication prerequisites" || got[0].Commit != "abc" {
+		t.Fatalf("bridged progress = %+v", got)
 	}
 }

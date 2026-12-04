@@ -107,7 +107,7 @@ a:hover { text-decoration: underline; }
     <div class="card"><div class="label">Branch head</div><div class="value" id="head">—</div></div>
     <div class="card"><div class="label">Last observed</div><div class="value small" id="observed">—</div></div>
     <div class="card"><div class="label">Repair attempts</div><div class="value" id="attempts">0</div></div>
-    <div class="card"><div class="label">Release</div><div class="value"><span class="badge unknown" id="release-status">unknown</span></div><div class="value small" id="release-detail"></div></div>
+    <div class="card"><div class="label">Release</div><div class="value"><span class="badge unknown" id="release-status">unknown</span></div><div class="value small" id="release-detail"></div><div class="value small" id="release-branch" hidden></div></div>
   </div>
 
   <section class="section" id="failing-section" hidden>
@@ -140,6 +140,7 @@ a:hover { text-decoration: underline; }
 (() => {
   const $ = (id) => document.getElementById(id);
   const stateClasses = ["green", "red", "pending", "repaired", "unrepairable", "error", "unknown", "released", "waiting", "unreported", "disabled"];
+  let latestStatus = null;
 
   function setBadge(node, value) {
     const text = (value || "unknown").toLowerCase();
@@ -158,7 +159,38 @@ a:hover { text-decoration: underline; }
     return date.toLocaleString();
   }
 
+  function elapsed(value) {
+    if (!value) return "";
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime()) || date.getUTCFullYear() < 2000) return "";
+    const seconds = Math.max(0, Math.floor((Date.now() - date.getTime()) / 1000));
+    if (seconds < 60) return seconds + "s";
+    const minutes = Math.floor(seconds / 60);
+    if (minutes < 60) return minutes + "m";
+    const hours = Math.floor(minutes / 60);
+    if (hours < 48) return hours + "h " + (minutes % 60) + "m";
+    return Math.floor(hours / 24) + "d " + (hours % 24) + "h";
+  }
+
+  function liveLabel(live) {
+    const running = elapsed(live.since);
+    return [live.phase, live.task, running ? "for " + running : ""]
+      .filter(Boolean).join(" · ");
+  }
+
+  function releaseLabel(release) {
+    if (release.enabled === false) return "disabled";
+    const parts = [];
+    if (release.tag) parts.push(release.tag);
+    else if (release.detail) parts.push(release.detail);
+    if (release.tries) parts.push("attempt " + release.tries);
+    const running = elapsed(release.started);
+    if (running) parts.push(running);
+    return parts.join(" · ");
+  }
+
   function render(status) {
+    latestStatus = status;
     setText("repo", status.repo || "Repo Bot");
     setText("branch", status.branch ? "@" + status.branch : "");
     setBadge($("health"), status.health);
@@ -167,7 +199,8 @@ a:hover { text-decoration: underline; }
     const liveNode = $("live");
     if (live && (live.phase || live.task)) {
       liveNode.hidden = false;
-      liveNode.textContent = [live.phase, live.task].filter(Boolean).join(" · ");
+      liveNode.textContent = liveLabel(live);
+      liveNode.title = live.since ? "started " + when(live.since) : "";
     } else {
       liveNode.hidden = true;
     }
@@ -192,12 +225,20 @@ a:hover { text-decoration: underline; }
 
     const release = status.release || { enabled: false, status: "disabled" };
     setBadge($("release-status"), release.enabled === false ? "disabled" : release.status);
-    let releaseDetail = "";
-    if (release.enabled === false) releaseDetail = "disabled";
-    else if (release.tag) releaseDetail = release.tag + (release.tries ? " · attempt " + release.tries : "");
-    else if (release.detail) releaseDetail = release.detail;
-    $("release-detail").textContent = releaseDetail;
-    $("release-detail").title = release.detail || "";
+    $("release-detail").textContent = releaseLabel(release);
+    $("release-detail").title = [
+      release.detail,
+      release.started ? "started " + when(release.started) : "",
+    ].filter(Boolean).join(" · ");
+    const releaseBranch = $("release-branch");
+    if (release.work_branch) {
+      releaseBranch.hidden = false;
+      releaseBranch.textContent = "branch " + release.work_branch;
+      releaseBranch.title = release.work_branch;
+    } else {
+      releaseBranch.hidden = true;
+      releaseBranch.textContent = "";
+    }
 
     const history = status.history || [];
     const body = $("history");
@@ -233,6 +274,16 @@ a:hover { text-decoration: underline; }
     banner.textContent = message;
     banner.classList.add("visible");
   }
+
+  // Elapsed times must keep moving between server snapshots; the stream is
+  // change-driven, and a long release phase may not produce one for a while.
+  setInterval(() => {
+    if (!latestStatus) return;
+    const live = latestStatus.live;
+    if (live && (live.phase || live.task)) $("live").textContent = liveLabel(live);
+    const release = latestStatus.release || { enabled: false, status: "disabled" };
+    $("release-detail").textContent = releaseLabel(release);
+  }, 10000);
 
   function connect() {
     const source = new EventSource("/api/status/stream");
