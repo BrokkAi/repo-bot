@@ -105,6 +105,37 @@ func TestWatchAcceptsAConfiguredCertificatePair(t *testing.T) {
 	}
 }
 
+func TestWatchRejectsPlainHTTPWithACertificate(t *testing.T) {
+	var out, errOut bytes.Buffer
+	err := watch(context.Background(), []string{
+		"--ui-address", "127.0.0.1:8090",
+		"--ui-http",
+		"--ui-cert", "dashboard.crt",
+		"--ui-key", "dashboard.key",
+	}, &out, &errOut)
+	if err == nil || !strings.Contains(err.Error(), "--ui-http") {
+		t.Fatalf("plain HTTP with a certificate: %v", err)
+	}
+}
+
+func TestWatchRejectsPlainHTTPWithoutADashboard(t *testing.T) {
+	var out, errOut bytes.Buffer
+	err := watch(context.Background(), []string{"--ui-address=", "--ui-http"}, &out, &errOut)
+	if err == nil || !strings.Contains(err.Error(), "--ui-address") {
+		t.Fatalf("plain HTTP without an address: %v", err)
+	}
+}
+
+func TestWatchAcceptsPlainHTTP(t *testing.T) {
+	// --ui-http uses the default loopback address; the missing repository
+	// configuration is still the error, not a flag complaint.
+	var out, errOut bytes.Buffer
+	err := watch(context.Background(), []string{"--ui-http"}, &out, &errOut)
+	if err == nil || !strings.Contains(err.Error(), "--config") {
+		t.Fatalf("plain HTTP configuration: %v", err)
+	}
+}
+
 func TestServerModeStillParsesItsOwnFlags(t *testing.T) {
 	// The watch subcommand must not swallow the server's flags: a missing data
 	// root is still the server's error, not watch's.

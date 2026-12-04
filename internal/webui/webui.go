@@ -2,8 +2,9 @@
 //
 // The dashboard is read-only. It streams the bot's status source, which reads
 // the durable observation and release state, so serving it never changes what
-// the bot does. It speaks HTTPS, using a configured certificate when one is
-// given and a generated self-signed certificate otherwise.
+// the bot does. It speaks HTTPS by default, using a configured certificate when
+// one is given and a generated self-signed certificate otherwise; PlainHTTP
+// opts into unencrypted HTTP.
 package webui
 
 import (
@@ -35,9 +36,13 @@ var indexHTML []byte
 // Source returns one status snapshot. The dashboard encodes it as JSON.
 type Source func(context.Context) (any, error)
 
-// Certificates selects the dashboard's HTTPS identity. The zero value asks
-// Serve to generate a self-signed certificate at startup.
+// Certificates selects how the dashboard protects its listener. The zero value
+// asks Serve to generate a self-signed certificate at startup.
 type Certificates struct {
+	// PlainHTTP serves unencrypted HTTP instead of HTTPS. It is for a loopback
+	// binding or a TLS-terminating reverse proxy, and cannot be combined with
+	// CertFile or KeyFile.
+	PlainHTTP bool
 	// CertFile is a PEM certificate, optionally with its chain.
 	CertFile string
 	// KeyFile is the PEM private key for CertFile. It must be set with
@@ -55,10 +60,11 @@ type Server struct {
 	Log     *slog.Logger
 }
 
-// Serve listens on addr over HTTPS until ctx is done. With no configured
-// certificate it generates a self-signed one at startup, so clients must
-// accept or trust a new certificate after every restart. An empty addr is a
-// programming error; callers keep the dashboard off by not calling Serve.
+// Serve listens on addr until ctx is done. It serves HTTPS and, with no
+// configured certificate, generates a self-signed one at startup, so clients
+// must accept or trust a new certificate after every restart. PlainHTTP opts
+// into unencrypted HTTP. An empty addr is a programming error; callers keep the
+// dashboard off by not calling Serve.
 func Serve(ctx context.Context, addr string, server *Server, certs Certificates) error {
 	if strings.TrimSpace(addr) == "" {
 		return errors.New("web UI address is required")
@@ -77,25 +83,37 @@ func Serve(ctx context.Context, addr string, server *Server, certs Certificates)
 		return err
 	}
 	if server.Log != nil {
-		certificate := "provided"
-		if certs.CertFile == "" {
-			certificate = "self-signed"
-		}
-		server.Log.Info("Web UI listening", "address", address, "url", dashboardURL(address), "certificate", certificate)
-		if certs.CertFile == "" {
-			server.Log.Warn("Web UI uses a generated self-signed certificate; clients must accept it or trust it explicitly")
+		url := dashboardURL(address, certs.PlainHTTP)
+		if certs.PlainHTTP {
+			server.Log.Info("Web UI listening", "address", address, "url", url)
+			server.Log.Warn("Web UI is serving plain HTTP; bind it to loopback or put a TLS-terminating proxy in front of it")
+		} else {
+			certificate := "provided"
+			if certs.CertFile == "" {
+				certificate = "self-signed"
+			}
+			server.Log.Info("Web UI listening", "address", address, "url", url, "certificate", certificate)
+			if certs.CertFile == "" {
+				server.Log.Warn("Web UI uses a generated self-signed certificate; clients must accept it or trust it explicitly")
+			}
 		}
 	}
-	return serve(ctx, listener, httpServer)
+	return serve(ctx, listener, httpServer, certs.PlainHTTP)
 }
 
-func serve(ctx context.Context, listener net.Listener, httpServer *http.Server) error {
+func serve(ctx context.Context, listener net.Listener, httpServer *http.Server, plainHTTP bool) error {
 	// Status streams live until the dashboard stops. Making the watch context
 	// their base context lets shutdown cancel them instead of waiting for
 	// connections that would never go idle.
 	httpServer.BaseContext = func(net.Listener) context.Context { return ctx }
 	errCh := make(chan error, 1)
-	go func() { errCh <- httpServer.ServeTLS(listener, "", "") }()
+	go func() {
+		if plainHTTP {
+			errCh <- httpServer.Serve(listener)
+			return
+		}
+		errCh <- httpServer.ServeTLS(listener, "", "")
+	}()
 	select {
 	case <-ctx.Done():
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -110,19 +128,26 @@ func serve(ctx context.Context, listener net.Listener, httpServer *http.Server) 
 }
 
 func newHTTPServer(addr string, server *Server, certs Certificates) (*http.Server, error) {
+	if server == nil {
+		return nil, errors.New("web UI server is required")
+	}
+	httpServer := &http.Server{
+		Addr:              addr,
+		Handler:           server.Handler(),
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+	if certs.PlainHTTP {
+		if certs.CertFile != "" || certs.KeyFile != "" {
+			return nil, errors.New("the dashboard cannot combine plain HTTP with a certificate")
+		}
+		return httpServer, nil
+	}
 	tlsConfig, err := certs.tlsConfig(addr)
 	if err != nil {
 		return nil, err
 	}
-	if server == nil {
-		return nil, errors.New("web UI server is required")
-	}
-	return &http.Server{
-		Addr:              addr,
-		Handler:           server.Handler(),
-		TLSConfig:         tlsConfig,
-		ReadHeaderTimeout: 5 * time.Second,
-	}, nil
+	httpServer.TLSConfig = tlsConfig
+	return httpServer, nil
 }
 
 func (c Certificates) tlsConfig(addr string) (*tls.Config, error) {
@@ -371,13 +396,17 @@ func writeError(w http.ResponseWriter, status int, message string) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": message})
 }
 
-func dashboardURL(addr string) string {
+func dashboardURL(addr string, plainHTTP bool) string {
+	scheme := "https"
+	if plainHTTP {
+		scheme = "http"
+	}
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
-		return "https://" + addr
+		return scheme + "://" + addr
 	}
 	if host == "" || host == "0.0.0.0" || host == "::" {
 		host = "localhost"
 	}
-	return "https://" + net.JoinHostPort(host, port)
+	return scheme + "://" + net.JoinHostPort(host, port)
 }

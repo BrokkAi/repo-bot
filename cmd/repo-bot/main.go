@@ -70,7 +70,8 @@ func watch(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	allowUnverified := fs.Bool("allow-unverified", false, "publish repairs without a verification command")
 	once := fs.Bool("once", false, "observe once and exit")
 	level := fs.String("log-level", "info", "least severe record to log: debug, info, warn or error")
-	uiAddress := fs.String("ui-address", "127.0.0.1:8090", "status dashboard HTTPS listen address; empty disables it")
+	uiAddress := fs.String("ui-address", "127.0.0.1:8090", "status dashboard listen address; empty disables it")
+	uiHTTP := fs.Bool("ui-http", false, "serve the status dashboard over plain HTTP instead of HTTPS (only for loopback or a TLS-terminating proxy)")
 	uiCert := fs.String("ui-cert", "", "PEM certificate for the status dashboard (default: a generated self-signed certificate)")
 	uiKey := fs.String("ui-key", "", "PEM private key for --ui-cert")
 	showVersion := fs.Bool("version", false, "print the version and exit")
@@ -89,6 +90,12 @@ func watch(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 	if (*uiCert == "") != (*uiKey == "") {
 		return errors.New("--ui-cert and --ui-key must be set together")
+	}
+	if *uiHTTP && *uiCert != "" {
+		return errors.New("--ui-http cannot be combined with --ui-cert or --ui-key")
+	}
+	if *uiAddress == "" && *uiHTTP {
+		return errors.New("--ui-http needs --ui-address")
 	}
 	if *uiAddress == "" && *uiCert != "" {
 		return errors.New("--ui-cert and --ui-key need --ui-address")
@@ -115,7 +122,11 @@ func watch(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 				Changes: changes,
 				Log:     log,
 			}
-			err := webui.Serve(ctx, *uiAddress, server, webui.Certificates{CertFile: *uiCert, KeyFile: *uiKey})
+			err := webui.Serve(ctx, *uiAddress, server, webui.Certificates{
+				PlainHTTP: *uiHTTP,
+				CertFile:  *uiCert,
+				KeyFile:   *uiKey,
+			})
 			if err != nil && !errors.Is(err, context.Canceled) {
 				log.Error("Web UI stopped", "error", err)
 			}

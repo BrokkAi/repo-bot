@@ -53,22 +53,42 @@ func testHTTPServer(t *testing.T, certs Certificates) *http.Server {
 
 func startTLS(t *testing.T, server *http.Server) string {
 	t.Helper()
+	return startServer(t, server, false)
+}
+
+func startPlainHTTP(t *testing.T, server *http.Server) string {
+	t.Helper()
+	return startServer(t, server, true)
+}
+
+func startServer(t *testing.T, server *http.Server, plainHTTP bool) string {
+	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
-	go func() { done <- server.ServeTLS(listener, "", "") }()
+	go func() {
+		if plainHTTP {
+			done <- server.Serve(listener)
+			return
+		}
+		done <- server.ServeTLS(listener, "", "")
+	}()
 	t.Cleanup(func() {
 		_ = server.Close()
 		// Closing the listener directly also unblocks Serve when it has not
 		// tracked the listener yet.
 		_ = listener.Close()
 		if err := <-done; err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
-			t.Errorf("serve TLS: %v", err)
+			t.Errorf("serve dashboard: %v", err)
 		}
 	})
-	return "https://" + listener.Addr().String()
+	scheme := "https"
+	if plainHTTP {
+		scheme = "http"
+	}
+	return scheme + "://" + listener.Addr().String()
 }
 
 func trustedClient(t *testing.T, certificate tls.Certificate) *http.Client {
@@ -228,6 +248,33 @@ func TestServeUsesProvidedCertificate(t *testing.T) {
 	}
 }
 
+func TestServePlainHTTP(t *testing.T) {
+	server := testHTTPServer(t, Certificates{PlainHTTP: true})
+	if server.TLSConfig != nil {
+		t.Fatal("plain HTTP must not configure TLS")
+	}
+	url := startPlainHTTP(t, server)
+	code, body := get(t, url+"/healthz")
+	if code != http.StatusOK || strings.TrimSpace(body) != `{"status":"ok"}` {
+		t.Fatalf("healthz = %d, %q", code, body)
+	}
+	code, body = get(t, url+"/api/status")
+	if code != http.StatusOK || !strings.Contains(body, "acme/orchard") {
+		t.Fatalf("status = %d, %q", code, body)
+	}
+}
+
+func TestPlainHTTPRejectsCertificate(t *testing.T) {
+	_, err := newHTTPServer("127.0.0.1:0", &Server{}, Certificates{
+		PlainHTTP: true,
+		CertFile:  "dashboard.crt",
+		KeyFile:   "dashboard.key",
+	})
+	if err == nil {
+		t.Fatal("plain HTTP with a certificate must be refused")
+	}
+}
+
 func TestCertificateNeedsBothFiles(t *testing.T) {
 	if _, err := newHTTPServer("127.0.0.1:0", nil, Certificates{CertFile: "only.crt"}); err == nil {
 		t.Fatal("a certificate without a key must be refused")
@@ -372,7 +419,7 @@ func TestServeStopsWithAnOpenStream(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- serve(ctx, listener, httpServer) }()
+	go func() { done <- serve(ctx, listener, httpServer, false) }()
 
 	client := trustedClient(t, httpServer.TLSConfig.Certificates[0])
 	response := openStreamWith(t, client, "https://"+listener.Addr().String()+"/api/status/stream")
@@ -404,14 +451,20 @@ func TestStreamKeyIgnoresGenerationTime(t *testing.T) {
 }
 
 func TestDashboardURL(t *testing.T) {
-	cases := map[string]string{
-		"127.0.0.1:8090": "https://127.0.0.1:8090",
-		":8090":          "https://localhost:8090",
-		"0.0.0.0:8090":   "https://localhost:8090",
+	cases := []struct {
+		addr      string
+		plainHTTP bool
+		want      string
+	}{
+		{"127.0.0.1:8090", false, "https://127.0.0.1:8090"},
+		{":8090", false, "https://localhost:8090"},
+		{"0.0.0.0:8090", false, "https://localhost:8090"},
+		{"127.0.0.1:8090", true, "http://127.0.0.1:8090"},
+		{":8090", true, "http://localhost:8090"},
 	}
-	for input, want := range cases {
-		if got := dashboardURL(input); got != want {
-			t.Errorf("dashboardURL(%q) = %q, want %q", input, got, want)
+	for _, tc := range cases {
+		if got := dashboardURL(tc.addr, tc.plainHTTP); got != tc.want {
+			t.Errorf("dashboardURL(%q, %v) = %q, want %q", tc.addr, tc.plainHTTP, got, tc.want)
 		}
 	}
 }

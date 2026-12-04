@@ -172,10 +172,11 @@ repo-bot watch --config repo-bot.json
 It listens on `https://127.0.0.1:8090`. Pass `--ui-address` to bind somewhere
 else, or an empty value (`--ui-address=`) to turn it off.
 
-The dashboard speaks HTTPS. Without a configured certificate it generates a
-self-signed one at startup, so the browser warns until you accept it; the
-certificate is fresh on every start, so the warning returns after a restart. To
-serve a trusted or long-lived certificate, pass a PEM certificate and key:
+The dashboard speaks HTTPS by default. Without a configured certificate it
+generates a self-signed one at startup, so the browser warns until you accept
+it; the certificate is fresh on every start, so the warning returns after a
+restart. To serve a trusted or long-lived certificate, pass a PEM certificate
+and key:
 
 ```sh
 repo-bot watch --config repo-bot.json \
@@ -184,13 +185,22 @@ repo-bot watch --config repo-bot.json \
 
 The two flags must be set together.
 
+To serve plain HTTP instead — for a loopback binding or a TLS-terminating
+reverse proxy — pass `--ui-http`:
+
+```sh
+repo-bot watch --config repo-bot.json --ui-http
+```
+
+`--ui-http` cannot be combined with `--ui-cert` or `--ui-key`.
+
 It shows the covered branch, current head, health and failing checks, repair
 attempts, the release duty's state, and the last twenty observations. The page
 subscribes to `/api/status/stream`, which sends the whole snapshot as a
 server-sent event whenever the live phase or saved state changes; the browser
 reconnects on its own after the bot restarts. `/api/status` returns the same
-snapshot as plain JSON for scripts, and `/healthz` answers over the same HTTPS
-listener for a liveness probe. The dashboard never writes state and has no
+snapshot as plain JSON for scripts, and `/healthz` answers over the same listener
+for a liveness probe. The dashboard never writes state and has no
 authentication, which is why the default binds loopback.
 
 In a container the default loopback listener is not reachable from outside;
@@ -202,7 +212,8 @@ PublishPort=127.0.0.1:8090:8090
 ```
 
 To serve your own certificate from a container, mount the PEM files and add
-`--ui-cert` and `--ui-key` to the `Exec` line.
+`--ui-cert` and `--ui-key` to the `Exec` line. To let a proxy terminate TLS
+instead, add `--ui-http`.
 
 ## Safety rails
 
