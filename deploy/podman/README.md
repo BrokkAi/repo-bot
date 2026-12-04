@@ -26,7 +26,7 @@ The output should start with `true` and end with `v2`.
 ```sh
 mkdir -p ~/.config/repo-bot ~/.config/containers/systemd
 
-install -m 0600 deploy/podman/repo-bot.example.json \
+install -m 0644 deploy/podman/repo-bot.example.json \
   ~/.config/repo-bot/repo-bot.json
 
 install -m 0644 \
@@ -38,6 +38,11 @@ install -m 0644 \
 
 Keep the files in `~/.config/containers/systemd/` together. The `.build` unit
 uses that directory as the Containerfile build context.
+
+The container runs as its unprivileged `bot` user, so it must be able to read
+the bind-mounted `repo-bot.json`. The file contains no credentials (those are
+Podman secrets), so leave it world-readable or adjust the unit's user namespace
+to match the host owner.
 
 ## 2. Configure the repository
 
