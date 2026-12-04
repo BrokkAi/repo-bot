@@ -53,9 +53,14 @@ type Config struct {
 	Timeout          Duration     `json:"timeout"`
 	// Poll is the standalone observation interval. Town schedules its own runs.
 	Poll Duration `json:"poll"`
-	// MaxRepairs bounds the agent attempts spent on one failing revision. The
-	// budget is per head: a new failing commit starts a fresh one.
+	// MaxRepairs bounds the agent attempts spent on one failure signature. A
+	// new head with the same failing checks continues the budget; a different
+	// failure starts a fresh one.
 	MaxRepairs int `json:"max_repairs"`
+	// RepairMode publishes a verified repair by fast-forward push ("" or
+	// "push") or by a pull request ("pr"). PR mode is for branches that move
+	// faster than a repair can land, or that refuse direct pushes.
+	RepairMode string `json:"repair_mode,omitempty"`
 	// Verify is the operator's command. A repair is pushed only when it passes.
 	Verify []string `json:"verify,omitempty"`
 	// Job is the repository job definition to read after checkout. A relative
@@ -299,6 +304,11 @@ func (c Config) validate(allowDefaultBranch bool) error {
 	}
 	if c.Timeout <= 0 || c.Poll <= 0 || c.MaxRepairs < 1 || c.MaxRepairs > 25 {
 		return errors.New("durations must be positive and max_repairs must be between 1 and 25")
+	}
+	switch c.RepairMode {
+	case "", "push", "pr":
+	default:
+		return fmt.Errorf("repair_mode must be push or pr, got %q", c.RepairMode)
 	}
 	return nil
 }

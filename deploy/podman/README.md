@@ -68,7 +68,9 @@ release:
 Custom tools are `run` steps; relative scripts come from the checkout, and a
 company can mount an absolute job file instead. Setup steps contribute PATH and
 environment variables to the agent and `verify`; secrets are only passed when a
-step declares them. The published image includes `curl` and a C toolchain; add
+step declares them. For a branch that moves quickly or is protected, set
+`"repair_mode": "pr"` so verified repairs arrive as a pull request instead of a
+fast-forward push. The published image includes `curl` and a C toolchain; add
 any additional system packages the repository needs to the installed
 `~/.config/containers/systemd/Containerfile`.
 

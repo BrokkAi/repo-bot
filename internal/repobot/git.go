@@ -149,6 +149,52 @@ func (g checkout) commit(ctx context.Context, base, message string) (string, err
 	return head, nil
 }
 
+// gh runs the GitHub CLI in the checkout with prompts disabled.
+func (g checkout) gh(ctx context.Context, args ...string) (string, error) {
+	return osrun.Run(ctx, g.config.Directory, map[string]string{"GH_PROMPT_DISABLED": "1", "GH_PAGER": "cat"}, append([]string{"gh"}, args...)...)
+}
+
+// publishPR pushes the repair to a stable branch and opens, or reuses, its pull
+// request. The branch name is derived from the failure signature, so retries on
+// a moving branch update one PR instead of creating a new one.
+func (g checkout) publishPR(ctx context.Context, commit, repairKey, message string) (string, error) {
+	branch := "repo-bot/repair-" + short(repairKey)
+	if _, err := g.git(ctx, "push", "--force-with-lease", "origin", commit+":refs/heads/"+branch); err != nil {
+		return "", err
+	}
+	list := func() (string, error) {
+		out, err := g.gh(ctx, "pr", "list", "--head", branch, "--state", "open", "--json", "url", "--jq", ".[0].url")
+		if err != nil {
+			return "", err
+		}
+		return strings.TrimSpace(out), nil
+	}
+	url, err := list()
+	if err != nil {
+		return "", err
+	}
+	if url != "" {
+		return url, nil
+	}
+	title := strings.SplitN(strings.TrimSpace(message), "\n", 2)[0]
+	body := message
+	if len(g.config.Verify) > 0 {
+		body += "\n\nVerification: `" + strings.Join(g.config.Verify, " ") + "`"
+	}
+	out, err := g.gh(ctx, "pr", "create", "--head", branch, "--base", g.config.Branch, "--title", title, "--body", body)
+	if err != nil {
+		// A concurrent run may have created the PR between the list and create.
+		if url, listErr := list(); listErr == nil && url != "" {
+			return url, nil
+		}
+		return "", err
+	}
+	if url := strings.TrimSpace(out); url != "" {
+		return url, nil
+	}
+	return list()
+}
+
 // publish fast-forwards the branch to the repair. Git refuses anything else, so
 // a branch that moved while the agent worked is left alone and observed again.
 func (g checkout) publish(ctx context.Context, revision string) error {

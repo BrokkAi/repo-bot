@@ -3,6 +3,7 @@
     {"uses": "rust", "with": {"version": "1.85.0"}}
   ],
   "verify": ["cargo", "test"],
+  "repair_mode": "pr",
   "instruction_files": ["AGENTS.md", "README.md", "RELEASING.md"],
   "release": {
     "enabled": false,

@@ -65,7 +65,7 @@ func TestPendingChecksAreNotRepaired(t *testing.T) {
 	}
 }
 
-func TestRepairBudgetIsSpentPerRevision(t *testing.T) {
+func TestRepairBudgetIsSpentPerFailure(t *testing.T) {
 	cfg := workspace(t)
 	origin, head := originRepository(t)
 	cfg.Remote = origin
@@ -96,14 +96,137 @@ func TestRepairBudgetIsSpentPerRevision(t *testing.T) {
 	if !strings.Contains(health.Detail, "agent gave up") {
 		t.Fatalf("the operator must be told why: %q", health.Detail)
 	}
-	// A new failing revision is a new problem and starts its own budget.
+	// The same failure on a newer revision is the same problem, not a new
+	// budget.
 	other := commitTo(t, origin, "Second commit")
 	health, err = assess(context.Background(), cfg, red, agent, other, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if health.State != healthUnrepairable || attempts != 2 {
+		t.Fatalf("a new head with the same failure must keep the budget: %+v after %d attempts", health, attempts)
+	}
+	// A different failure is a new problem and starts its own budget.
+	redLint := &verdict{result: Checks{State: healthRed, Failing: []Check{{Name: "lint", Conclusion: "failure"}}}}
+	third := commitTo(t, origin, "Third commit")
+	health, err = assess(context.Background(), cfg, redLint, agent, third, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if health.State != healthRed || health.Attempts != 1 || attempts != 3 {
-		t.Fatalf("a new failing revision must get a fresh budget: %+v", health)
+		t.Fatalf("a different failure must get a fresh budget: %+v after %d attempts", health, attempts)
+	}
+}
+
+func TestStaleHeadIsSupersededWithoutStartingTheAgent(t *testing.T) {
+	cfg := workspace(t)
+	origin, head := originRepository(t)
+	cfg.Remote = origin
+	cfg.Branch = "main"
+	_ = commitTo(t, origin, "Branch moved")
+	red := &verdict{result: Checks{State: healthRed, Failing: []Check{{Name: "build", Conclusion: "failure"}}}}
+	called := false
+	agent := agentFunc(func(context.Context, string) (string, error) {
+		called = true
+		return "", nil
+	})
+	health, err := assess(context.Background(), cfg, red, agent, head, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if called {
+		t.Fatal("an agent must not start for a head the branch has already moved past")
+	}
+	if health.State != healthRed || health.Attempts != 0 || !strings.Contains(health.Detail, "superseded") {
+		t.Fatalf("stale head health = %+v", health)
+	}
+	saved, err := ReadState(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved == nil || saved.Attempts != 0 || saved.Signature == "" {
+		t.Fatalf("a superseded preflight must refund the attempt: %+v", saved)
+	}
+}
+
+func TestHeadMovedDuringRepairIsNotPushed(t *testing.T) {
+	origin, head := originRepository(t)
+	root := t.TempDir()
+	cfg := DefaultConfig()
+	cfg.Remote = origin
+	cfg.Branch = "main"
+	cfg.Directory = filepath.Join(root, "checkout")
+	cfg.StateDirectory = filepath.Join(root, "state")
+	cfg.GitHub.Repo = "acme/orchard"
+	cfg.Verify = []string{"test", "-f", "fixed.txt"}
+	red := &verdict{result: Checks{State: healthRed, Failing: []Check{{Name: "build", Conclusion: "failure"}}}}
+	var moved string
+	agent := agentFunc(func(context.Context, string) (string, error) {
+		moved = commitTo(t, origin, "Moved during repair")
+		return "", os.WriteFile(filepath.Join(cfg.Directory+"-repairs", "branch", "fixed.txt"), []byte("repaired\n"), 0o600)
+	})
+	health, err := assess(context.Background(), cfg, red, agent, head, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if health.State != healthRed || health.Pushed != "" || !strings.Contains(health.Detail, "superseded the verified repair") {
+		t.Fatalf("late movement health = %+v", health)
+	}
+	if published := gitOutput(t, origin, "rev-parse", "refs/heads/main"); published != moved {
+		t.Fatalf("a stale repair was pushed: branch at %s, want %s", published, moved)
+	}
+	if saved, err := ReadState(cfg); err != nil || saved == nil || saved.Attempts != 1 {
+		t.Fatalf("late movement state = %+v, error = %v", saved, err)
+	}
+}
+
+func TestPRModePublishesAPullRequest(t *testing.T) {
+	origin, head := originRepository(t)
+	root := t.TempDir()
+	cfg := DefaultConfig()
+	cfg.Remote = origin
+	cfg.Branch = "main"
+	cfg.Directory = filepath.Join(root, "checkout")
+	cfg.StateDirectory = filepath.Join(root, "state")
+	cfg.GitHub.Repo = "acme/orchard"
+	cfg.Verify = []string{"test", "-f", "fixed.txt"}
+	cfg.RepairMode = "pr"
+	bin := filepath.Join(root, "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gh := filepath.Join(bin, "gh")
+	script := `#!/bin/sh
+case "$1 $2" in
+  "pr list") exit 0 ;;
+  "pr create") echo "https://example.test/pr/7"; exit 0 ;;
+esac
+exit 1
+`
+	if err := os.WriteFile(gh, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	red := &verdict{result: Checks{State: healthRed, Failing: []Check{{Name: "build", Conclusion: "failure"}}}}
+	agent := agentFunc(func(context.Context, string) (string, error) {
+		return "", os.WriteFile(filepath.Join(cfg.Directory+"-repairs", "branch", "fixed.txt"), []byte("repaired\n"), 0o600)
+	})
+	health, err := assess(context.Background(), cfg, red, agent, head, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if health.State != healthRepaired || health.Pushed != "https://example.test/pr/7" {
+		t.Fatalf("PR repair = %+v", health)
+	}
+	if published := gitOutput(t, origin, "rev-parse", "refs/heads/main"); published != head {
+		t.Fatalf("PR mode must not fast-forward main: %s", published)
+	}
+	branches := gitOutput(t, origin, "show-ref", "--heads")
+	if !strings.Contains(branches, "refs/heads/repo-bot/repair-") {
+		t.Fatalf("repair branch was not pushed: %s", branches)
+	}
+	if saved, err := ReadState(cfg); err != nil || saved == nil || saved.Pushed != health.Pushed {
+		t.Fatalf("PR state = %+v, error = %v", saved, err)
 	}
 }
 

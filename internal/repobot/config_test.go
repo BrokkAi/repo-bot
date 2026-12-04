@@ -27,6 +27,14 @@ func TestValidateChecksJobSetup(t *testing.T) {
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("a job file may supply verify: %v", err)
 	}
+	cfg.RepairMode = "pr"
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("pr repair mode should validate: %v", err)
+	}
+	cfg.RepairMode = "sometimes"
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "repair_mode") {
+		t.Fatalf("invalid repair mode error = %v", err)
+	}
 }
 
 // Git reports an absolute path for a checkout, so a configuration built from

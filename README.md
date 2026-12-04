@@ -261,7 +261,8 @@ costs more.
 | `agent` | ACP command, environment, model and effort. |
 | `github.host`, `github.repo` | Enterprise host, or the repository's `owner/name`. |
 | `timeout`, `poll` | Per-attempt budget and observation interval. |
-| `max_repairs` | Agent attempts per failing revision (1–25). |
+| `max_repairs` | Agent attempts per failure signature (1–25). A new head with the same failing checks keeps the budget. |
+| `repair_mode` | Publish a verified repair by `push` (default) or by `pr`. |
 | `verify` | Command that must pass before a repair is published. Required unless the configuration launches no agent. |
 | `job` | Path to the repository job definition. A relative path is read from the checked-out revision; an absolute path is read from a mounted file. |
 | `setup` | Deployment-level setup fallback used when no job file is named. |
@@ -332,6 +333,33 @@ the same PATH and environment.
 The image needs `curl` and a C toolchain for the packaged actions; the published
 image includes them. Add any other system packages the repository needs to the
 deployment image.
+
+### Fast-moving branches
+
+Two rules keep a rapidly moving branch from wasting agent time:
+
+- The repair budget belongs to the **failure**, not the revision. The signature
+  is the sorted failing check names and conclusions; a new head with the same
+  failure keeps the same budget, while a different failure starts a fresh one.
+- Before the agent starts, the bot fetches the branch and refuses to repair a
+  revision the branch has already moved past. Before a direct push it checks
+  again, so a verified repair built on a stale base is reported as superseded
+  rather than pushed.
+
+For a branch that moves faster than a repair can land, or that refuses direct
+pushes, set:
+
+```json
+"repair_mode": "pr",
+"timeout": "1h",
+"max_repairs": 3
+```
+
+The bot pushes the verified repair to a stable `repo-bot/repair-...` branch and
+opens or updates one pull request for the failure signature. CI and the merge
+queue then validate and merge it without a fast-forward race. Release escalation
+repairs still use the direct push path, because a pull request cannot unblock a
+release retry.
 
 Defaults: a one-hour attempt budget, an observation every fifteen minutes, ten
 repair attempts per revision, and the release duty off. The release engine keeps

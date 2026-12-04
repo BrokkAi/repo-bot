@@ -2,7 +2,7 @@
 #
 # The upstream image supplies repo-bot, git and gh. This layer adds the ACP
 # agent and the tools needed by the sample verify command.
-ARG REPO_BOT_IMAGE=ghcr.io/brokkai/repo-bot:v0.8.1
+ARG REPO_BOT_IMAGE=ghcr.io/brokkai/repo-bot:v0.9.0
 FROM ${REPO_BOT_IMAGE}
 
 ARG CODEX_ACP_VERSION=1.11.0

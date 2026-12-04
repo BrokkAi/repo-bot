@@ -22,13 +22,18 @@ const stateFormat = 1
 // already spent attempts on. It exists so a poll every minute cannot start an
 // agent every minute on the same red branch.
 type State struct {
-	Format   int    `json:"format"`
-	Repo     string `json:"repo"`
-	Branch   string `json:"branch"`
-	Head     string `json:"head,omitempty"`
-	Attempts int    `json:"attempts,omitempty"`
-	Pushed   string `json:"pushed,omitempty"`
-	Failure  string `json:"failure,omitempty"`
+	Format int    `json:"format"`
+	Repo   string `json:"repo"`
+	Branch string `json:"branch"`
+	Head   string `json:"head,omitempty"`
+	// Signature identifies the failing checks, not the revision. A new head
+	// with the same failure keeps the same budget; a different failure resets
+	// it. This is what stops a fast branch from resetting the budget every
+	// commit.
+	Signature string `json:"signature,omitempty"`
+	Attempts  int    `json:"attempts,omitempty"`
+	Pushed    string `json:"pushed,omitempty"`
+	Failure   string `json:"failure,omitempty"`
 	// VainCompare is a release tag whose comparison with the branch head proved
 	// nothing. A repository that cuts releases from another branch answers that
 	// way forever, so it is not asked again for the same tag.

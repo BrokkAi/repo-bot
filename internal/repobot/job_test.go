@@ -46,12 +46,16 @@ func TestApplyJobOverridesOnlyPresentFields(t *testing.T) {
 		InstructionFiles: []string{"AGENTS.md"},
 		Release:          &ReleaseConfig{Enabled: false},
 		AllowUnverified:  boolPtr(false),
+		RepairMode:       "pr",
 	})
 	if cfg.Verify[0] != "cargo" || cfg.InstructionFiles[0] != "AGENTS.md" {
 		t.Fatalf("job fields did not override: %+v", cfg)
 	}
 	if cfg.Release.Enabled || cfg.AllowUnverified {
 		t.Fatal("explicit job values did not override")
+	}
+	if cfg.RepairMode != "pr" {
+		t.Fatalf("job repair mode = %q", cfg.RepairMode)
 	}
 }
 

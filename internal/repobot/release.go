@@ -244,5 +244,8 @@ func repairFailedRelease(ctx context.Context, cfg Config, log *slog.Logger) (str
 	}
 	prompt := releaseRepairPrompt(cfg, cfg.Branch, head, failure)
 	message := "Repair the cause of a failed release\n\nThe release of " + cfg.Branch + " could not complete at " + short(head) + ".\n"
-	return repairAt(ctx, cfg, head, prompt, message, log, nil)
+	// A pull request cannot unblock a release retry. Release escalation uses
+	// the direct verified push path even when branch repairs use PRs.
+	cfg.RepairMode = ""
+	return repairAt(ctx, cfg, head, prompt, message, false, "release", log, nil)
 }

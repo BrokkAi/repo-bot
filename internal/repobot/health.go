@@ -63,14 +63,19 @@ func assess(ctx context.Context, cfg Config, verdict checkReader, agent Agent, h
 		health.Detail = "No agent is configured for Repo Bot, so the failing branch is reported only."
 		return health, nil
 	}
+	signature := failureSignature(checks)
 	attempts := 0
-	if saved != nil && saved.Head == head {
+	if saved != nil && saved.Signature == signature {
 		attempts = saved.Attempts
 	}
 	health.Attempts = attempts
 	if attempts >= cfg.MaxRepairs {
 		health.State = healthUnrepairable
-		health.Detail = fmt.Sprintf("Spent %d of %d repair attempts on %s without a healthy branch.", attempts, cfg.MaxRepairs, short(head))
+		failing := strings.Join(names(checks.Failing), ", ")
+		if failing == "" {
+			failing = "the reported failure"
+		}
+		health.Detail = fmt.Sprintf("Spent %d of %d repair attempts on %s without a healthy branch.", attempts, cfg.MaxRepairs, failing)
 		if saved != nil && saved.Failure != "" {
 			health.Detail += " Last attempt: " + saved.Failure
 		}
@@ -80,13 +85,31 @@ func assess(ctx context.Context, cfg Config, verdict checkReader, agent Agent, h
 	health.Attempts = attempts
 	// The budget is spent before the agent starts. An attempt that crashes the
 	// process still cost the repository an agent run, and must not be free.
-	if err := updateState(cfg, attempt(head, attempts, "", "")); err != nil {
+	if err := updateState(cfg, attempt(head, signature, attempts, "", "")); err != nil {
 		return nil, err
 	}
-	pushed, failure := repair(ctx, cfg, checks, head, agent, log)
+	pushed, failure := repair(ctx, cfg, checks, head, signature, agent, log)
+	if errors.Is(failure, errSuperseded) {
+		// The branch moved between the check read and the preflight. No agent
+		// ran, so this attempt is refunded; the next observation decides on the
+		// newer head.
+		if err := updateState(cfg, attempt(head, signature, attempts-1, "", errSuperseded.Error())); err != nil {
+			return nil, err
+		}
+		health.Attempts = attempts - 1
+		health.Detail = "A newer branch head superseded this repair before the agent started."
+		return health, nil
+	}
+	if errors.Is(failure, errSupersededLate) {
+		health.Detail = "A newer branch head superseded the verified repair; nothing was published."
+		if err := updateState(cfg, attempt(head, signature, attempts, "", health.Detail)); err != nil {
+			return nil, err
+		}
+		return health, nil
+	}
 	if failure != nil {
 		health.Detail = truncate(failure.Error(), 2000)
-		if err := updateState(cfg, attempt(head, attempts, "", health.Detail)); err != nil {
+		if err := updateState(cfg, attempt(head, signature, attempts, "", health.Detail)); err != nil {
 			return nil, err
 		}
 		if rejectedByProtection(failure) {
@@ -98,14 +121,14 @@ func assess(ctx context.Context, cfg Config, verdict checkReader, agent Agent, h
 	}
 	if pushed == "" {
 		health.Detail = "The agent left the branch unchanged; nothing was published."
-		if err := updateState(cfg, attempt(head, attempts, "", health.Detail)); err != nil {
+		if err := updateState(cfg, attempt(head, signature, attempts, "", health.Detail)); err != nil {
 			return nil, err
 		}
 		return health, nil
 	}
 	health.State = healthRepaired
 	health.Pushed = pushed
-	if err := updateState(cfg, attempt(head, attempts, pushed, "")); err != nil {
+	if err := updateState(cfg, attempt(head, signature, attempts, pushed, "")); err != nil {
 		return nil, err
 	}
 	return health, nil
@@ -113,13 +136,14 @@ func assess(ctx context.Context, cfg Config, verdict checkReader, agent Agent, h
 
 // forget clears what this workspace remembers about a failing revision.
 func forget(s *State) {
-	s.Head, s.Attempts, s.Pushed, s.Failure = "", 0, "", ""
+	s.Head, s.Signature, s.Attempts, s.Pushed, s.Failure = "", "", 0, "", ""
 }
 
-// attempt records one repair attempt against an exact revision.
-func attempt(head string, attempts int, pushed, failure string) func(*State) {
+// attempt records one repair attempt against a failure signature. Head is the
+// revision the attempt used, but the budget belongs to the signature.
+func attempt(head, signature string, attempts int, pushed, failure string) func(*State) {
 	return func(s *State) {
-		s.Head, s.Attempts, s.Pushed, s.Failure = head, attempts, pushed, failure
+		s.Head, s.Signature, s.Attempts, s.Pushed, s.Failure = head, signature, attempts, pushed, failure
 	}
 }
 
@@ -127,17 +151,22 @@ func attempt(head string, attempts int, pushed, failure string) func(*State) {
 // worktree and publishes the result only when the operator's verification
 // passes. It reports the published commit, or an empty name when the agent
 // changed nothing.
-func repair(ctx context.Context, cfg Config, checks Checks, head string, agent Agent, log *slog.Logger) (string, error) {
+func repair(ctx context.Context, cfg Config, checks Checks, head, signature string, agent Agent, log *slog.Logger) (string, error) {
 	return repairAt(ctx, cfg, head, repairPrompt(cfg, cfg.Branch, head, checks.Failing, ""),
 		fmt.Sprintf("Repair failing checks on %s\n\nFailing at %s: %s.\n", cfg.Branch, short(head), strings.Join(names(checks.Failing), ", ")),
-		log, agent)
+		true, signature, log, agent)
 }
 
 // repairAt is the one repair path: a private worktree at revision, one agent
 // attempt, the operator's verification, then a fast-forward publish. prompt and
 // message describe the work, so a failing branch and a failing release share
 // the same guarantees.
-func repairAt(ctx context.Context, cfg Config, revision, prompt, message string, log *slog.Logger, agent Agent) (string, error) {
+var (
+	errSuperseded     = errors.New("the branch head moved before the repair started")
+	errSupersededLate = errors.New("the branch head moved while the repair was being verified")
+)
+
+func repairAt(ctx context.Context, cfg Config, revision, prompt, message string, checkLatest bool, repairKey string, log *slog.Logger, agent Agent) (string, error) {
 	report := observe(ctx)
 	if cfg.Timeout > 0 {
 		var cancel context.CancelFunc
@@ -148,6 +177,15 @@ func repairAt(ctx context.Context, cfg Config, revision, prompt, message string,
 	clone := checkout{config: cfg}
 	if err := clone.open(ctx); err != nil {
 		return "", err
+	}
+	if checkLatest {
+		latest, err := clone.branchHead(ctx)
+		if err != nil {
+			return "", err
+		}
+		if latest != revision {
+			return "", fmt.Errorf("%w: %s is now at %s", errSuperseded, cfg.Branch, short(latest))
+		}
 	}
 	work, err := clone.repairWorktree(ctx, revision)
 	if err != nil {
@@ -172,6 +210,26 @@ func repairAt(ctx context.Context, cfg Config, revision, prompt, message string,
 	}
 	if cfg.DryRun {
 		return "", errors.New("dry run: the repair was committed locally and not published")
+	}
+	if checkLatest && cfg.RepairMode != "pr" {
+		if _, err := work.git(ctx, "fetch", "--prune", "origin", "+refs/heads/"+cfg.Branch+":refs/remotes/origin/"+cfg.Branch); err != nil {
+			return "", err
+		}
+		latest, err := work.branchHead(ctx)
+		if err != nil {
+			return "", err
+		}
+		if latest != revision {
+			return "", fmt.Errorf("%w: %s is now at %s", errSupersededLate, cfg.Branch, short(latest))
+		}
+	}
+	if cfg.RepairMode == "pr" {
+		report(Progress{Phase: "publishing", Task: "Opening a repair pull request"})
+		url, err := work.publishPR(ctx, committed, repairKey, message)
+		if err != nil {
+			return "", fmt.Errorf("publish repair pull request: %w", err)
+		}
+		return url, nil
 	}
 	report(Progress{Phase: "publishing", Task: "Pushing " + short(committed) + " to " + cfg.Branch})
 	if err := work.publish(ctx, committed); err != nil {

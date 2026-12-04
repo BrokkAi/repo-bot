@@ -23,6 +23,7 @@ type Job struct {
 	InstructionFiles []string         `json:"instruction_files,omitempty"`
 	Release          *ReleaseConfig   `json:"release,omitempty"`
 	AllowUnverified  *bool            `json:"allow_unverified,omitempty"`
+	RepairMode       string           `json:"repair_mode,omitempty"`
 }
 
 // prepareJob reads the job definition, applies it to cfg, and runs the job's
@@ -120,5 +121,8 @@ func (c *Config) applyJob(job Job) {
 	}
 	if job.AllowUnverified != nil {
 		c.AllowUnverified = *job.AllowUnverified
+	}
+	if job.RepairMode != "" {
+		c.RepairMode = job.RepairMode
 	}
 }
