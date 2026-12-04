@@ -145,7 +145,11 @@ func updateState(cfg Config, change func(*State)) error {
 		saved = &State{}
 	}
 	change(saved)
-	return writeState(cfg, saved)
+	if err := writeState(cfg, saved); err != nil {
+		return err
+	}
+	notifyStatusChanged()
+	return nil
 }
 
 func writeState(cfg Config, s *State) error {

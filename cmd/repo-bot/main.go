@@ -105,10 +105,17 @@ func watch(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if *uiAddress != "" {
 		// The dashboard is optional: a bind failure is reported, but it must
 		// never stop the repository duties.
+		changes, stop := repobot.StatusChanged()
+		defer stop()
 		go func() {
-			err := webui.Serve(ctx, *uiAddress, func(ctx context.Context) (any, error) {
-				return repobot.StatusSnapshot(ctx, cfg)
-			}, log, webui.Certificates{CertFile: *uiCert, KeyFile: *uiKey})
+			server := &webui.Server{
+				Source: func(ctx context.Context) (any, error) {
+					return repobot.StatusSnapshot(ctx, cfg)
+				},
+				Changes: changes,
+				Log:     log,
+			}
+			err := webui.Serve(ctx, *uiAddress, server, webui.Certificates{CertFile: *uiCert, KeyFile: *uiKey})
 			if err != nil && !errors.Is(err, context.Canceled) {
 				log.Error("Web UI stopped", "error", err)
 			}

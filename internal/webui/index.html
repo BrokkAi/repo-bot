@@ -140,7 +140,6 @@ a:hover { text-decoration: underline; }
 (() => {
   const $ = (id) => document.getElementById(id);
   const stateClasses = ["green", "red", "pending", "repaired", "unrepairable", "error", "unknown", "released", "waiting", "unreported", "disabled"];
-  let loading = false;
 
   function setBadge(node, value) {
     const text = (value || "unknown").toLowerCase();
@@ -229,28 +228,37 @@ a:hover { text-decoration: underline; }
     $("error").classList.remove("visible");
   }
 
-  async function load() {
-    if (loading) return;
-    loading = true;
-    try {
-      const response = await fetch("/api/status", { cache: "no-store" });
-      const text = await response.text();
-      if (!response.ok) throw new Error(text || response.statusText);
-      render(JSON.parse(text));
-    } catch (error) {
-      const banner = $("error");
-      banner.textContent = "Status unavailable: " + error.message;
-      banner.classList.add("visible");
-    } finally {
-      loading = false;
-    }
+  function showError(message) {
+    const banner = $("error");
+    banner.textContent = message;
+    banner.classList.add("visible");
   }
 
-  load();
-  setInterval(load, 5000);
-  document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) load();
-  });
+  function connect() {
+    const source = new EventSource("/api/status/stream");
+    source.addEventListener("status", (event) => {
+      try {
+        render(JSON.parse(event.data));
+      } catch (error) {
+        showError("Status unavailable: " + error.message);
+      }
+    });
+    source.addEventListener("problem", (event) => {
+      let message = event.data;
+      try {
+        message = JSON.parse(event.data).error || event.data;
+      } catch (_) {
+        // Keep the raw payload when it is not JSON.
+      }
+      showError("Status unavailable: " + message);
+    });
+    source.onerror = () => {
+      // EventSource reconnects on its own; the last snapshot stays on screen.
+      showError("Status stream disconnected; reconnecting…");
+    };
+  }
+
+  connect();
 })();
 </script>
 </body>

@@ -183,7 +183,10 @@ The two flags must be set together, and both need `--ui-address`.
 
 It shows the covered branch, current head, health and failing checks, repair
 attempts, the release duty's state, and the last twenty observations. The page
-polls `/api/status` every five seconds; `/healthz` answers over the same HTTPS
+subscribes to `/api/status/stream`, which sends the whole snapshot as a
+server-sent event whenever the live phase or saved state changes; the browser
+reconnects on its own after the bot restarts. `/api/status` returns the same
+snapshot as plain JSON for scripts, and `/healthz` answers over the same HTTPS
 listener for a liveness probe. The dashboard never writes state and has no
 authentication, so bind it to loopback unless the network is trusted. An empty
 `--ui-address` keeps it off.

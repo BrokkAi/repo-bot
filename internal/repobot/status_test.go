@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -146,5 +148,107 @@ func TestStatusSnapshotIncludesLiveProgress(t *testing.T) {
 	}
 	if status.Live == nil || status.Live.Phase != "repairing" || status.Live.Commit != "deadbeef" {
 		t.Fatalf("live = %+v", status.Live)
+	}
+}
+
+func TestStatusChangedSignalsLiveProgress(t *testing.T) {
+	changes, stop := StatusChanged()
+	defer stop()
+	setLiveStatus(Progress{Phase: "checking", Task: "Reading checks"})
+	defer clearLiveStatus()
+	select {
+	case <-changes:
+	case <-time.After(time.Second):
+		t.Fatal("live progress did not signal a status change")
+	}
+}
+
+func TestStatusChangedSignalsSavedState(t *testing.T) {
+	cfg := workspace(t)
+	changes, stop := StatusChanged()
+	defer stop()
+	if err := updateState(cfg, func(state *State) { state.Head = strings.Repeat("a", 40) }); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-changes:
+	case <-time.After(time.Second):
+		t.Fatal("saved state did not signal a status change")
+	}
+}
+
+// statusRepo makes a checkout whose head carries one job definition.
+func statusRepo(t *testing.T, job string) (Config, string) {
+	t.Helper()
+	dir := t.TempDir()
+	git := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=test", "GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=test", "GIT_COMMITTER_EMAIL=test@example.com")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git("init", "--initial-branch", "main")
+	if err := os.WriteFile(filepath.Join(dir, ".repo-bot.json"), []byte(job), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git("add", ".repo-bot.json")
+	git("commit", "-m", "job")
+	cfg := workspace(t)
+	cfg.Directory = dir
+	return cfg, git("rev-parse", "HEAD")
+}
+
+func TestReadStatusJobReusesTheDefinitionForARevision(t *testing.T) {
+	cfg, head := statusRepo(t, `{"verify":["cached"]}`)
+	job, err := readStatusJob(context.Background(), cfg, head, ".repo-bot.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(job.Verify) != 1 || job.Verify[0] != "cached" {
+		t.Fatalf("job = %+v", job)
+	}
+
+	// With the checkout gone, only the cache can answer for this revision.
+	if err := os.RemoveAll(cfg.Directory); err != nil {
+		t.Fatal(err)
+	}
+	again, err := readStatusJob(context.Background(), cfg, head, ".repo-bot.json")
+	if err != nil {
+		t.Fatalf("cached lookup: %v", err)
+	}
+	if len(again.Verify) != 1 || again.Verify[0] != "cached" {
+		t.Fatalf("cached job = %+v", again)
+	}
+
+	if _, err := readStatusJob(context.Background(), cfg, strings.Repeat("f", 40), ".repo-bot.json"); err == nil {
+		t.Fatal("uncached revision was served without a checkout")
+	}
+}
+
+func TestReadStatusJobReadsAbsoluteFilesAgain(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "job.json")
+	if err := os.WriteFile(path, []byte(`{"verify":["one"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := workspace(t)
+	if _, err := readStatusJob(context.Background(), cfg, "", path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"verify":["two"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	job, err := readStatusJob(context.Background(), cfg, "", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(job.Verify) != 1 || job.Verify[0] != "two" {
+		t.Fatalf("job = %+v", job)
 	}
 }

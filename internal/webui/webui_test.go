@@ -1,6 +1,7 @@
 package webui
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/tls"
@@ -15,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -40,9 +42,9 @@ func getWith(t *testing.T, client *http.Client, url string) (int, string) {
 
 func testHTTPServer(t *testing.T, certs Certificates) *http.Server {
 	t.Helper()
-	server, err := newHTTPServer("127.0.0.1:0", func(context.Context) (any, error) {
+	server, err := newHTTPServer("127.0.0.1:0", &Server{Source: func(context.Context) (any, error) {
 		return map[string]any{"repo": "acme/orchard"}, nil
-	}, nil, certs)
+	}}, certs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -227,22 +229,177 @@ func TestServeUsesProvidedCertificate(t *testing.T) {
 }
 
 func TestCertificateNeedsBothFiles(t *testing.T) {
-	if _, err := newHTTPServer("127.0.0.1:0", nil, nil, Certificates{CertFile: "only.crt"}); err == nil {
+	if _, err := newHTTPServer("127.0.0.1:0", nil, Certificates{CertFile: "only.crt"}); err == nil {
 		t.Fatal("a certificate without a key must be refused")
 	}
-	if _, err := newHTTPServer("127.0.0.1:0", nil, nil, Certificates{KeyFile: "only.key"}); err == nil {
+	if _, err := newHTTPServer("127.0.0.1:0", nil, Certificates{KeyFile: "only.key"}); err == nil {
 		t.Fatal("a key without a certificate must be refused")
 	}
 }
 
 func TestMissingCertificateFileIsReported(t *testing.T) {
 	dir := t.TempDir()
-	_, err := newHTTPServer("127.0.0.1:0", nil, nil, Certificates{
+	_, err := newHTTPServer("127.0.0.1:0", nil, Certificates{
 		CertFile: filepath.Join(dir, "missing.crt"),
 		KeyFile:  filepath.Join(dir, "missing.key"),
 	})
 	if err == nil {
 		t.Fatal("an unreadable certificate must be refused")
+	}
+}
+
+type streamEvent struct {
+	name string
+	data string
+}
+
+func openStream(t *testing.T, url string) *http.Response {
+	t.Helper()
+	return openStreamWith(t, http.DefaultClient, url)
+}
+
+func openStreamWith(t *testing.T, client *http.Client, url string) *http.Response {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	t.Cleanup(cancel)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = response.Body.Close() })
+	if got := response.Header.Get("Content-Type"); !strings.HasPrefix(got, "text/event-stream") {
+		t.Fatalf("Content-Type = %q", got)
+	}
+	return response
+}
+
+// readStreamEvent reads one event, skipping comments and the retry hint.
+func readStreamEvent(t *testing.T, reader *bufio.Reader) streamEvent {
+	t.Helper()
+	var event streamEvent
+	for {
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			t.Fatalf("read status stream: %v", err)
+		}
+		line = strings.TrimRight(line, "\r\n")
+		if line == "" {
+			if event.name != "" || event.data != "" {
+				return event
+			}
+			continue
+		}
+		if strings.HasPrefix(line, ":") {
+			continue
+		}
+		field, value, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+		switch field {
+		case "event":
+			event.name = strings.TrimPrefix(value, " ")
+		case "data":
+			if event.data != "" {
+				event.data += "\n"
+			}
+			event.data += strings.TrimPrefix(value, " ")
+		}
+	}
+}
+
+func TestStatusStreamSendsChanges(t *testing.T) {
+	var mu sync.Mutex
+	health := "green"
+	changes := make(chan struct{}, 1)
+	server := &Server{
+		Source: func(context.Context) (any, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			return map[string]any{"health": health}, nil
+		},
+		Changes: changes,
+	}
+	httpServer := httptest.NewServer(server.Handler())
+	t.Cleanup(httpServer.Close)
+
+	response := openStream(t, httpServer.URL+"/api/status/stream")
+	reader := bufio.NewReader(response.Body)
+	first := readStreamEvent(t, reader)
+	if first.name != "status" || !strings.Contains(first.data, `"green"`) {
+		t.Fatalf("first event = %+v", first)
+	}
+
+	mu.Lock()
+	health = "red"
+	mu.Unlock()
+	changes <- struct{}{}
+
+	second := readStreamEvent(t, reader)
+	if second.name != "status" || !strings.Contains(second.data, `"red"`) {
+		t.Fatalf("second event = %+v", second)
+	}
+}
+
+func TestStatusStreamReportsSourceFailure(t *testing.T) {
+	server := &Server{Source: func(context.Context) (any, error) {
+		return nil, errors.New("state is unreadable")
+	}}
+	httpServer := httptest.NewServer(server.Handler())
+	t.Cleanup(httpServer.Close)
+
+	response := openStream(t, httpServer.URL+"/api/status/stream")
+	event := readStreamEvent(t, bufio.NewReader(response.Body))
+	if event.name != "problem" || !strings.Contains(event.data, "state is unreadable") {
+		t.Fatalf("event = %+v", event)
+	}
+}
+
+func TestServeStopsWithAnOpenStream(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpServer, err := newHTTPServer(listener.Addr().String(), &Server{Source: func(context.Context) (any, error) {
+		return map[string]any{"health": "green"}, nil
+	}}, Certificates{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- serve(ctx, listener, httpServer) }()
+
+	client := trustedClient(t, httpServer.TLSConfig.Certificates[0])
+	response := openStreamWith(t, client, "https://"+listener.Addr().String()+"/api/status/stream")
+	if event := readStreamEvent(t, bufio.NewReader(response.Body)); event.name != "status" {
+		t.Fatalf("first event = %+v", event)
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("serve returned %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("serve did not stop with an open stream")
+	}
+}
+
+func TestStreamKeyIgnoresGenerationTime(t *testing.T) {
+	first := []byte(`{"generated_at":"2026-12-04T10:00:00Z","health":"green","head":"abc"}`)
+	second := []byte(`{"generated_at":"2026-12-04T10:00:05Z","health":"green","head":"abc"}`)
+	if !bytes.Equal(streamKey(first), streamKey(second)) {
+		t.Fatalf("generation time changed the key: %s != %s", streamKey(first), streamKey(second))
+	}
+	third := []byte(`{"generated_at":"2026-12-04T10:00:05Z","health":"red","head":"abc"}`)
+	if bytes.Equal(streamKey(first), streamKey(third)) {
+		t.Fatalf("health change did not change the key: %s", streamKey(third))
 	}
 }
 

@@ -1,12 +1,13 @@
 // Package webui serves the optional Repo Bot status dashboard.
 //
-// The dashboard is read-only. It polls the bot's status source, which reads the
-// durable observation and release state, so serving it never changes what the
-// bot does. It speaks HTTPS, using a configured certificate when one is given
-// and a generated self-signed certificate otherwise.
+// The dashboard is read-only. It streams the bot's status source, which reads
+// the durable observation and release state, so serving it never changes what
+// the bot does. It speaks HTTPS, using a configured certificate when one is
+// given and a generated self-signed certificate otherwise.
 package webui
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -18,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math/big"
 	"net"
@@ -46,33 +48,54 @@ type Certificates struct {
 // Server serves the dashboard and its status endpoint.
 type Server struct {
 	Source Source
-	Log    *slog.Logger
+	// Changes, when set, reports that Source may return a different snapshot.
+	// The stream still re-reads on a slow tick so writes made outside this
+	// process are picked up.
+	Changes <-chan struct{}
+	Log     *slog.Logger
 }
 
 // Serve listens on addr over HTTPS until ctx is done. With no configured
 // certificate it generates a self-signed one at startup, so clients must
 // accept or trust a new certificate after every restart. An empty addr is a
 // programming error; callers keep the dashboard off by not calling Serve.
-func Serve(ctx context.Context, addr string, source Source, log *slog.Logger, certs Certificates) error {
+func Serve(ctx context.Context, addr string, server *Server, certs Certificates) error {
 	if strings.TrimSpace(addr) == "" {
 		return errors.New("web UI address is required")
 	}
-	httpServer, err := newHTTPServer(addr, source, log, certs)
+	if server == nil {
+		return errors.New("web UI server is required")
+	}
+	listener, err := net.Listen("tcp", addr)
 	if err != nil {
 		return err
 	}
-	errCh := make(chan error, 1)
-	go func() { errCh <- httpServer.ListenAndServeTLS("", "") }()
-	if log != nil {
+	address := listener.Addr().String()
+	httpServer, err := newHTTPServer(addr, server, certs)
+	if err != nil {
+		_ = listener.Close()
+		return err
+	}
+	if server.Log != nil {
 		certificate := "provided"
 		if certs.CertFile == "" {
 			certificate = "self-signed"
 		}
-		log.Info("Web UI listening", "address", addr, "url", dashboardURL(addr), "certificate", certificate)
+		server.Log.Info("Web UI listening", "address", address, "url", dashboardURL(address), "certificate", certificate)
 		if certs.CertFile == "" {
-			log.Warn("Web UI uses a generated self-signed certificate; clients must accept it or trust it explicitly")
+			server.Log.Warn("Web UI uses a generated self-signed certificate; clients must accept it or trust it explicitly")
 		}
 	}
+	return serve(ctx, listener, httpServer)
+}
+
+func serve(ctx context.Context, listener net.Listener, httpServer *http.Server) error {
+	// Status streams live until the dashboard stops. Making the watch context
+	// their base context lets shutdown cancel them instead of waiting for
+	// connections that would never go idle.
+	httpServer.BaseContext = func(net.Listener) context.Context { return ctx }
+	errCh := make(chan error, 1)
+	go func() { errCh <- httpServer.ServeTLS(listener, "", "") }()
 	select {
 	case <-ctx.Done():
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -86,12 +109,14 @@ func Serve(ctx context.Context, addr string, source Source, log *slog.Logger, ce
 	}
 }
 
-func newHTTPServer(addr string, source Source, log *slog.Logger, certs Certificates) (*http.Server, error) {
+func newHTTPServer(addr string, server *Server, certs Certificates) (*http.Server, error) {
 	tlsConfig, err := certs.tlsConfig(addr)
 	if err != nil {
 		return nil, err
 	}
-	server := &Server{Source: source, Log: log}
+	if server == nil {
+		return nil, errors.New("web UI server is required")
+	}
 	return &http.Server{
 		Addr:              addr,
 		Handler:           server.Handler(),
@@ -188,6 +213,7 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /", s.index)
 	mux.HandleFunc("GET /api/status", s.status)
+	mux.HandleFunc("GET /api/status/stream", s.stream)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"status":"ok"}` + "\n"))
@@ -221,6 +247,117 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewEncoder(w).Encode(value); err != nil && s.Log != nil {
 		s.Log.Error("write status response", "error", err)
 	}
+}
+
+const (
+	streamHeartbeat    = 15 * time.Second
+	streamRefresh      = 30 * time.Second
+	streamRetry        = 3 * time.Second
+	streamWriteTimeout = 30 * time.Second
+)
+
+// stream sends the status as server-sent events. Every event carries the whole
+// snapshot, so a client never merges deltas and a reconnect starts from the
+// current state.
+func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
+	if s.Source == nil {
+		writeError(w, http.StatusInternalServerError, "status source is not configured")
+		return
+	}
+	headers(w)
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	// A proxy that buffers by default would hold events until the buffer fills.
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+
+	controller := http.NewResponseController(w)
+	write := func(text string) bool {
+		// A client that stops reading must not pin this handler and its socket
+		// forever; the heartbeat below resets the deadline while it is alive.
+		_ = controller.SetWriteDeadline(time.Now().Add(streamWriteTimeout))
+		if _, err := io.WriteString(w, text); err != nil {
+			return false
+		}
+		return controller.Flush() == nil
+	}
+	send := func(event string, data []byte) bool {
+		return write("event: " + event + "\ndata: " + string(data) + "\n\n")
+	}
+	if !write(fmt.Sprintf("retry: %d\n\n", streamRetry.Milliseconds())) {
+		return
+	}
+
+	var last []byte
+	sendSnapshot := func() bool {
+		data, err := s.snapshot(r.Context())
+		if err != nil {
+			// A later success must be sent even when it looks unchanged, so
+			// the client can clear its error banner.
+			last = nil
+			problem, _ := json.Marshal(map[string]string{"error": err.Error()})
+			return send("problem", problem)
+		}
+		key := streamKey(data)
+		if bytes.Equal(key, last) {
+			return true
+		}
+		if !send("status", data) {
+			return false
+		}
+		last = key
+		return true
+	}
+	if !sendSnapshot() {
+		return
+	}
+
+	heartbeat := time.NewTicker(streamHeartbeat)
+	defer heartbeat.Stop()
+	refresh := time.NewTicker(streamRefresh)
+	defer refresh.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-s.Changes:
+			if !sendSnapshot() {
+				return
+			}
+		case <-refresh.C:
+			if !sendSnapshot() {
+				return
+			}
+		case <-heartbeat.C:
+			// A comment keeps idle proxies from closing a quiet stream.
+			if !write(": keepalive\n\n") {
+				return
+			}
+		}
+	}
+}
+
+func (s *Server) snapshot(ctx context.Context) ([]byte, error) {
+	value, err := s.Source(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(value)
+}
+
+// streamKey normalizes a snapshot for change detection. Every snapshot is
+// generated at a new time, so comparing raw bytes would never find a match.
+func streamKey(data []byte) []byte {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return data
+	}
+	delete(fields, "generated_at")
+	key, err := json.Marshal(fields)
+	if err != nil {
+		return data
+	}
+	return key
 }
 
 func headers(w http.ResponseWriter) {

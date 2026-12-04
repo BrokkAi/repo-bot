@@ -3,7 +3,6 @@ package repobot
 import (
 	"context"
 	"errors"
-	"os"
 	"path/filepath"
 	"sync"
 	"time"
@@ -69,16 +68,18 @@ var liveState struct {
 
 func setLiveStatus(progress Progress) {
 	liveState.Lock()
-	defer liveState.Unlock()
 	liveState.value = &LiveStatus{
 		Phase: progress.Phase, Task: progress.Task, Commit: progress.Commit, WakeAt: progress.WakeAt,
 	}
+	liveState.Unlock()
+	notifyStatusChanged()
 }
 
 func clearLiveStatus() {
 	liveState.Lock()
-	defer liveState.Unlock()
 	liveState.value = nil
+	liveState.Unlock()
+	notifyStatusChanged()
 }
 
 func currentLiveStatus() *LiveStatus {
@@ -89,6 +90,44 @@ func currentLiveStatus() *LiveStatus {
 	}
 	copy := *liveState.value
 	return &copy
+}
+
+// statusWatchers fans out change signals to the dashboard's stream handlers.
+// Sends never block: a slow reader keeps one pending signal, which is enough
+// because every event carries the whole snapshot.
+var statusWatchers struct {
+	sync.Mutex
+	chans map[chan struct{}]struct{}
+}
+
+// StatusChanged returns a channel that receives a value whenever the durable
+// status or the live phase may have changed. Signals coalesce while the reader
+// is busy, so a reader must re-read the snapshot after every signal. Call the
+// returned function to stop listening.
+func StatusChanged() (<-chan struct{}, func()) {
+	ch := make(chan struct{}, 1)
+	statusWatchers.Lock()
+	if statusWatchers.chans == nil {
+		statusWatchers.chans = make(map[chan struct{}]struct{})
+	}
+	statusWatchers.chans[ch] = struct{}{}
+	statusWatchers.Unlock()
+	return ch, func() {
+		statusWatchers.Lock()
+		delete(statusWatchers.chans, ch)
+		statusWatchers.Unlock()
+	}
+}
+
+func notifyStatusChanged() {
+	statusWatchers.Lock()
+	defer statusWatchers.Unlock()
+	for ch := range statusWatchers.chans {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
 }
 
 // StatusSnapshot reads the durable observation, the repository job definition
@@ -214,23 +253,44 @@ func statusConfig(ctx context.Context, cfg Config, head string) Config {
 	return merged
 }
 
+// statusJobCache saves the job definition read from a revision. A file at a
+// commit cannot change, and every dashboard snapshot would otherwise spawn a
+// git process to read it again.
+const statusJobCacheSize = 16
+
+var statusJobCache struct {
+	sync.Mutex
+	entries map[string]Job
+}
+
 func readStatusJob(ctx context.Context, cfg Config, head, path string) (Job, error) {
+	clone := checkout{config: cfg}
+	// An absolute path belongs to the deployment, not to a revision, so it can
+	// change without the head changing and is always read again.
 	if filepath.IsAbs(path) {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return Job{}, err
-		}
-		return decodeJob(data)
+		return readJob(ctx, clone, head, path)
 	}
 	if head == "" {
 		return Job{}, errors.New("no observed head to read the job definition from")
 	}
-	clone := checkout{config: cfg}
-	text, err := clone.git(ctx, "show", head+":"+path)
+	key := cfg.Directory + "\x00" + cfg.Remote + "\x00" + head + "\x00" + path
+	statusJobCache.Lock()
+	job, ok := statusJobCache.entries[key]
+	statusJobCache.Unlock()
+	if ok {
+		return job, nil
+	}
+	job, err := readJob(ctx, clone, head, path)
 	if err != nil {
 		return Job{}, err
 	}
-	return decodeJob([]byte(text))
+	statusJobCache.Lock()
+	if statusJobCache.entries == nil || len(statusJobCache.entries) >= statusJobCacheSize {
+		statusJobCache.entries = make(map[string]Job)
+	}
+	statusJobCache.entries[key] = job
+	statusJobCache.Unlock()
+	return job, nil
 }
 
 func firstNonEmpty(values ...string) string {
