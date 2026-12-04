@@ -33,24 +33,29 @@ README.
 
 When the head is red the bot runs one agent attempt in a private worktree checked
 out at that exact revision, and publishes the result only if it passes the
-operator's verification command. The commit is fast-forwarded onto the branch, so
-a branch that moved while the agent worked is left alone and observed again on
-the next run.
+operator's verification command. A direct push fast-forwards the branch. With
+`repair_mode: "pr"` the verified commit goes to a stable `repo-bot/repair-...`
+branch and one pull request per failure signature is opened or updated instead.
+Either way the bot checks the branch head again before publishing, so a repair
+built on a revision the branch has already left is reported as superseded and
+none of it is published. It also watches the remote while the agent and
+verification run and cancels an attempt as soon as the branch moves, so a fast
+branch does not keep an agent working on an old revision.
 
-Attempts are budgeted per revision and the budget is spent *before* the agent
-starts, so a fast poll cannot start an agent on every tick, and a crash is not
-free. A new failing revision starts a fresh budget. A push the repository's
-protection rules refuse ends the repair immediately, because no further attempt
-could land it.
+Attempts are budgeted per failure signature and the budget is spent *before* the
+agent starts, so a fast poll cannot start an agent on every tick, and a crash is
+not free. A new failing revision with the same failing checks keeps the budget; a
+different failure starts a fresh one. A push the repository's protection rules
+refuse ends the repair immediately, because no further attempt could land it.
 
 The repair prompt names the failing checks and what they reported, and instructs
 the agent that a check, test or assertion may never be disabled, skipped,
 weakened or deleted to reach green. Publishing is the bot's own step; the agent
 does not commit, push, or touch Git history.
 
-The bot pushes the repair directly to the branch it covers. Where that branch is
-protected, configure the branch's rules and the repository's merge policy
-accordingly; this bot does not open a pull request instead.
+A protected branch that refuses direct pushes can use `repair_mode: "pr"`;
+release escalation still uses the direct push path, because a pull request
+cannot unblock a release retry.
 
 ## Configuration
 
@@ -65,14 +70,15 @@ override it. The package's own fields are:
 | `agent` | ACP command, environment, model and effort. |
 | `github.host`, `github.repo` | Enterprise host, or a local mirror's GitHub repository. |
 | `timeout`, `poll` | Attempt budget and observation interval. |
-| `max_repairs` | Agent attempts allowed per failing revision (1–25, default 10). |
+| `max_repairs` | Agent attempts allowed per failure signature (1–25, default 10). |
+| `repair_mode` | Publish a verified repair by `push` (default) or by `pr`. |
 | `verify` | Operator command that must pass before a repair is published. Required when the configuration can launch an agent. |
 | `allow_unverified` | Publish repairs without `verify`; off by default. |
 | `dry_run` | Commit a repair locally without publishing it. |
 | `release` | The release duty and its cadence, attempts and escalation budget. |
 
 Defaults: a 1-hour attempt budget, observation every 15 minutes, and at most 10
-repair attempts per revision.
+repair attempts per failure signature.
 
 ## Development
 

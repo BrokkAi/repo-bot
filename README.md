@@ -193,10 +193,12 @@ guarantees, not aspirations:
   configuration that can launch an agent but names no verification command, so it
   cannot push work nobody checked. A repository with no meaningful check can opt
   out with `allow_unverified`.
-- **Fast-forward only.** If the branch moved while the agent worked, the push is
-  refused and the branch is observed again on the next run.
-- **Attempts are budgeted per revision, and spent before the agent starts.** A
-  tight poll cannot start an agent every tick, and a crash is not free.
+- **A repair only publishes on its base.** If the branch moves while the agent
+  works, the attempt is canceled; a direct push is fast-forward only, and a
+  pull request is not opened for a revision the branch has left behind.
+- **Attempts are budgeted per failure signature, and spent before the agent
+  starts.** A tight poll cannot start an agent on every tick, and a crash is
+  not free.
 - **Protection wins.** A push refused by branch protection ends the repair
   immediately, because no further attempt could land.
 - **The prompt forbids fixing the check.** A test, assertion or CI job may never
@@ -342,9 +344,11 @@ Two rules keep a rapidly moving branch from wasting agent time:
   is the sorted failing check names and conclusions; a new head with the same
   failure keeps the same budget, while a different failure starts a fresh one.
 - Before the agent starts, the bot fetches the branch and refuses to repair a
-  revision the branch has already moved past. Before a direct push it checks
-  again, so a verified repair built on a stale base is reported as superseded
-  rather than pushed.
+  revision the branch has already moved past. It keeps watching the branch
+  while the agent and verification run and cancels an attempt whose base is
+  superseded, then checks again before publishing. A repair built on a stale
+  base is reported as superseded rather than pushed or opened as a pull
+  request.
 
 For a branch that moves faster than a repair can land, or that refuses direct
 pushes, set:
@@ -362,9 +366,9 @@ repairs still use the direct push path, because a pull request cannot unblock a
 release retry.
 
 Defaults: a one-hour attempt budget, an observation every fifteen minutes, ten
-repair attempts per revision, and the release duty off. The release engine keeps
-a checkout and a state directory of its own, so its work branch never fights the
-repair worktrees over `HEAD`.
+repair attempts per failure signature, and the release duty off. The release
+engine keeps a checkout and a state directory of its own, so its work branch
+never fights the repair worktrees over `HEAD`.
 
 See [`internal/repobot/repo-bot.example.json`](internal/repobot/repo-bot.example.json)
 for a complete file.

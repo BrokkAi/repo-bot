@@ -113,7 +113,7 @@ func observationDetails(o Observation) string {
 		sections = append(sections, "Failing checks\n"+strings.Join(o.Failing, "\n"))
 	}
 	if o.Attempts > 0 {
-		sections = append(sections, fmt.Sprintf("Repair attempts on this revision\n%d", o.Attempts))
+		sections = append(sections, fmt.Sprintf("Repair attempts on this failure\n%d", o.Attempts))
 	}
 	if o.Pushed != "" {
 		sections = append(sections, "Published repair\n"+o.Pushed)

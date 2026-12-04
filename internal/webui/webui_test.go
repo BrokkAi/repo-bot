@@ -56,6 +56,29 @@ func TestDashboardAndStatus(t *testing.T) {
 	}
 }
 
+func TestDashboardShowsTheWholeCommitSHA(t *testing.T) {
+	server := &Server{Source: func(context.Context) (any, error) {
+		return map[string]any{"repo": "acme/orchard", "branch": "main"}, nil
+	}}
+	httpServer := httptest.NewServer(server.Handler())
+	defer httpServer.Close()
+	_, body := get(t, httpServer.URL+"/")
+	for _, want := range []string{
+		`setText("head", status.head)`,
+		`head.textContent = entry.head`,
+		`"pushed " + entry.pushed`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("the dashboard must show the full commit SHA, missing %q", want)
+		}
+	}
+	for _, abbreviated := range []string{`short(entry.head)`, `short(status.head)`, `short(entry.pushed)`} {
+		if strings.Contains(body, abbreviated) {
+			t.Fatalf("the dashboard abbreviates a commit SHA: %q", abbreviated)
+		}
+	}
+}
+
 func TestStatusReportsSourceFailure(t *testing.T) {
 	server := &Server{Source: func(context.Context) (any, error) {
 		return nil, errors.New("state is unreadable")

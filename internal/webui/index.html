@@ -56,14 +56,14 @@ ul.checks li { margin: 3px 0; }
 pre.detail { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: #c9d1d9; font-size: 12.5px; max-height: 340px; overflow: auto; }
 table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 12.5px; }
 th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--border); vertical-align: top; overflow-wrap: anywhere; }
-th:nth-child(1), td:nth-child(1) { width: 30%; }
-th:nth-child(2), td:nth-child(2) { width: 14%; }
-th:nth-child(3), td:nth-child(3) { width: 16%; }
-th:nth-child(4), td:nth-child(4) { width: 10%; }
-th:nth-child(5), td:nth-child(5) { width: 30%; }
+th:nth-child(1), td:nth-child(1) { width: 24%; }
+th:nth-child(2), td:nth-child(2) { width: 22%; }
+th:nth-child(3), td:nth-child(3) { width: 14%; }
+th:nth-child(4), td:nth-child(4) { width: 9%; }
+th:nth-child(5), td:nth-child(5) { width: 31%; }
 th { color: var(--muted); font-weight: 500; font-size: 11px; text-transform: uppercase; letter-spacing: .5px; }
 td.time { color: var(--muted); white-space: nowrap; }
-td.head { color: var(--muted); }
+td.head { color: var(--muted); word-break: break-all; }
 tr:last-child td { border-bottom: 0; }
 .empty { color: var(--muted); font-style: italic; }
 .error-banner { display: none; background: #3d1418; border: 1px solid #f8514966; color: #ffb3ad; border-radius: 8px; padding: 10px 14px; margin: 12px 0; overflow-wrap: anywhere; }
@@ -82,11 +82,11 @@ a:hover { text-decoration: underline; }
   .value.small { font-size: 12px; }
   .section { padding: 12px; margin: 10px 0; }
   .section h2 { font-size: 12px; }
-  th:nth-child(2), td:nth-child(2),
   th:nth-child(4), td:nth-child(4),
   th:nth-child(5), td:nth-child(5) { display: none; }
-  th:nth-child(1), td:nth-child(1) { width: 62%; }
-  th:nth-child(3), td:nth-child(3) { width: 38%; }
+  th:nth-child(1), td:nth-child(1) { width: 26%; }
+  th:nth-child(2), td:nth-child(2) { width: 44%; }
+  th:nth-child(3), td:nth-child(3) { width: 30%; }
   td.time { white-space: normal; }
   pre.detail { max-height: 280px; font-size: 12px; }
 }
@@ -159,10 +159,6 @@ a:hover { text-decoration: underline; }
     return date.toLocaleString();
   }
 
-  function short(value) {
-    return value ? value.slice(0, 8) : "—";
-  }
-
   function render(status) {
     setText("repo", status.repo || "Repo Bot");
     setText("branch", status.branch ? "@" + status.branch : "");
@@ -176,7 +172,7 @@ a:hover { text-decoration: underline; }
     } else {
       liveNode.hidden = true;
     }
-    setText("head", short(status.head));
+    setText("head", status.head);
     $("head").title = status.head || "";
     setText("observed", when(status.observed_at));
     setText("attempts", status.attempts || 0);
@@ -215,7 +211,7 @@ a:hover { text-decoration: underline; }
       time.textContent = when(entry.at);
       const head = document.createElement("td");
       head.className = "head";
-      head.textContent = short(entry.head);
+      head.textContent = entry.head || "—";
       head.title = entry.head || "";
       const health = document.createElement("td");
       const badge = document.createElement("span");
@@ -224,7 +220,7 @@ a:hover { text-decoration: underline; }
       const attempts = document.createElement("td");
       attempts.textContent = String(entry.attempts || 0);
       const detailCell = document.createElement("td");
-      detailCell.textContent = entry.error || entry.detail || (entry.pushed ? "pushed " + short(entry.pushed) : "");
+      detailCell.textContent = entry.error || entry.detail || (entry.pushed ? "pushed " + entry.pushed : "");
       row.append(time, head, health, attempts, detailCell);
       body.appendChild(row);
     }

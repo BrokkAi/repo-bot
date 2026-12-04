@@ -113,6 +113,30 @@ func TestStatusSnapshotReportsAPendingRelease(t *testing.T) {
 	}
 }
 
+func TestStatusSnapshotDoesNotReportAnAttemptAsTheBranchHead(t *testing.T) {
+	cfg := workspace(t)
+	cfg.Release = nil
+	observed := time.Now().Add(-time.Minute).UTC()
+	if err := writeState(cfg, &State{
+		Head:     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		Attempts: 3, Pushed: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+		Failure: "an old attempt",
+		History: []Observation{{At: observed, Error: "github was unavailable"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	status, err := StatusSnapshot(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.Head != "" {
+		t.Fatalf("a failed observation must not resurrect the old attempt as the branch head: %+v", status)
+	}
+	if status.Health != "error" || status.Detail != "github was unavailable" || !status.ObservedAt.Equal(observed) {
+		t.Fatalf("latest observation = %+v", status)
+	}
+}
+
 func TestStatusSnapshotIncludesLiveProgress(t *testing.T) {
 	setLiveStatus(Progress{Phase: "repairing", Task: "Repairing deadbeef", Commit: "deadbeef"})
 	defer clearLiveStatus()

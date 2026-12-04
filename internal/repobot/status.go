@@ -116,9 +116,11 @@ func StatusSnapshot(ctx context.Context, cfg Config) (Status, error) {
 		}
 		if len(state.History) > 0 {
 			latest := state.History[len(state.History)-1]
-			if latest.Head != "" {
-				status.Head = latest.Head
-			}
+			// State.Head is the revision an attempt used, not the branch head.
+			// Once there is an observation, its head is the current picture,
+			// even when it is empty because the observation failed before it
+			// could read one.
+			status.Head = latest.Head
 			status.Health = latest.Health
 			status.Failing = latest.Failing
 			if latest.Pushed != "" {

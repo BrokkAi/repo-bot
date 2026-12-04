@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 type verdict struct {
@@ -176,6 +177,110 @@ func TestHeadMovedDuringRepairIsNotPushed(t *testing.T) {
 		t.Fatalf("a stale repair was pushed: branch at %s, want %s", published, moved)
 	}
 	if saved, err := ReadState(cfg); err != nil || saved == nil || saved.Attempts != 1 {
+		t.Fatalf("late movement state = %+v, error = %v", saved, err)
+	}
+}
+
+func TestBranchMovementCancelsAnInFlightRepair(t *testing.T) {
+	origin, head := originRepository(t)
+	root := t.TempDir()
+	cfg := DefaultConfig()
+	cfg.Remote = origin
+	cfg.Branch = "main"
+	cfg.Directory = filepath.Join(root, "checkout")
+	cfg.StateDirectory = filepath.Join(root, "state")
+	cfg.GitHub.Repo = "acme/orchard"
+	cfg.Verify = []string{"test", "-f", "fixed.txt"}
+	cfg.Poll = Duration(10 * time.Millisecond)
+	red := &verdict{result: Checks{State: healthRed, Failing: []Check{{Name: "build", Conclusion: "failure"}}}}
+	var moved string
+	agent := agentFunc(func(ctx context.Context, _ string) (string, error) {
+		moved = commitTo(t, origin, "Green commits landed during repair")
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(5 * time.Second):
+			t.Fatal("a repair of a superseded revision was not canceled")
+			return "", nil
+		}
+	})
+	health, err := assess(context.Background(), cfg, red, agent, head, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if health.State != healthRed || health.Pushed != "" || !strings.Contains(health.Detail, "superseded") {
+		t.Fatalf("in-flight movement = %+v", health)
+	}
+	if published := gitOutput(t, origin, "rev-parse", "refs/heads/main"); published != moved {
+		t.Fatalf("a stale repair was published: branch at %s, want %s", published, moved)
+	}
+	if saved, err := ReadState(cfg); err != nil || saved == nil || saved.Attempts != 1 {
+		t.Fatalf("in-flight movement state = %+v, error = %v", saved, err)
+	}
+}
+
+func TestUnchangedBranchDoesNotCancelARepair(t *testing.T) {
+	origin, head := originRepository(t)
+	root := t.TempDir()
+	cfg := DefaultConfig()
+	cfg.Remote = origin
+	cfg.Branch = "main"
+	cfg.Directory = filepath.Join(root, "checkout")
+	cfg.StateDirectory = filepath.Join(root, "state")
+	cfg.GitHub.Repo = "acme/orchard"
+	cfg.Verify = []string{"test", "-f", "fixed.txt"}
+	cfg.Poll = Duration(5 * time.Millisecond)
+	red := &verdict{result: Checks{State: healthRed, Failing: []Check{{Name: "build", Conclusion: "failure"}}}}
+	agent := agentFunc(func(context.Context, string) (string, error) {
+		// Give the head watcher time to read the remote more than once while
+		// the branch stays exactly where the repair started.
+		time.Sleep(30 * time.Millisecond)
+		return "", os.WriteFile(filepath.Join(cfg.Directory+"-repairs", "branch", "fixed.txt"), []byte("repaired\n"), 0o600)
+	})
+	health, err := assess(context.Background(), cfg, red, agent, head, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if health.State != healthRepaired || !SHA(health.Pushed) {
+		t.Fatalf("an unchanged branch must not cancel a repair: %+v", health)
+	}
+	if published := gitOutput(t, origin, "rev-parse", "refs/heads/main"); published != health.Pushed {
+		t.Fatalf("branch is at %s, expected the repair %s", published, health.Pushed)
+	}
+}
+
+func TestPRModeDoesNotPublishAStaleRepair(t *testing.T) {
+	origin, head := originRepository(t)
+	root := t.TempDir()
+	cfg := DefaultConfig()
+	cfg.Remote = origin
+	cfg.Branch = "main"
+	cfg.Directory = filepath.Join(root, "checkout")
+	cfg.StateDirectory = filepath.Join(root, "state")
+	cfg.GitHub.Repo = "acme/orchard"
+	cfg.Verify = []string{"test", "-f", "fixed.txt"}
+	cfg.RepairMode = "pr"
+	red := &verdict{result: Checks{State: healthRed, Failing: []Check{{Name: "build", Conclusion: "failure"}}}}
+	var moved string
+	agent := agentFunc(func(context.Context, string) (string, error) {
+		moved = commitTo(t, origin, "Green commits landed during repair")
+		return "", os.WriteFile(filepath.Join(cfg.Directory+"-repairs", "branch", "fixed.txt"), []byte("repaired\n"), 0o600)
+	})
+	health, err := assess(context.Background(), cfg, red, agent, head, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if health.State != healthRed || health.Pushed != "" || !strings.Contains(health.Detail, "superseded the verified repair") {
+		t.Fatalf("late movement in PR mode = %+v", health)
+	}
+	if published := gitOutput(t, origin, "rev-parse", "refs/heads/main"); published != moved {
+		t.Fatalf("PR mode moved the branch: at %s, want %s", published, moved)
+	}
+	branches := gitOutput(t, origin, "show-ref", "--heads")
+	if strings.Contains(branches, "repo-bot/repair-") {
+		t.Fatalf("a stale repair branch was pushed: %s", branches)
+	}
+	if saved, err := ReadState(cfg); err != nil || saved == nil || saved.Attempts != 1 || saved.Pushed != "" {
 		t.Fatalf("late movement state = %+v, error = %v", saved, err)
 	}
 }

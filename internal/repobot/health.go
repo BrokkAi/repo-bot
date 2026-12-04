@@ -29,7 +29,7 @@ const (
 )
 
 // assess reports the branch's health and repairs a failing branch when this
-// workspace still has attempts left for that exact revision. Reading the
+// workspace still has attempts left for that failure signature. Reading the
 // verdict is the run's work and its failure is the run's failure; a repair that
 // does not land is reported as health, because the inventory is still true.
 func assess(ctx context.Context, cfg Config, verdict checkReader, agent Agent, head string, log *slog.Logger) (*BranchHealth, error) {
@@ -100,6 +100,16 @@ func assess(ctx context.Context, cfg Config, verdict checkReader, agent Agent, h
 		health.Detail = "A newer branch head superseded this repair before the agent started."
 		return health, nil
 	}
+	if errors.Is(failure, errSupersededDuring) {
+		// The branch moved while the agent or verification was working. The
+		// agent did run, so the attempt is spent, but nothing built on the old
+		// revision may be published.
+		health.Detail = "A newer branch head superseded this repair before it could be published."
+		if err := updateState(cfg, attempt(head, signature, attempts, "", health.Detail)); err != nil {
+			return nil, err
+		}
+		return health, nil
+	}
 	if errors.Is(failure, errSupersededLate) {
 		health.Detail = "A newer branch head superseded the verified repair; nothing was published."
 		if err := updateState(cfg, attempt(head, signature, attempts, "", health.Detail)); err != nil {
@@ -157,15 +167,16 @@ func repair(ctx context.Context, cfg Config, checks Checks, head, signature stri
 		true, signature, log, agent)
 }
 
-// repairAt is the one repair path: a private worktree at revision, one agent
-// attempt, the operator's verification, then a fast-forward publish. prompt and
-// message describe the work, so a failing branch and a failing release share
-// the same guarantees.
 var (
-	errSuperseded     = errors.New("the branch head moved before the repair started")
-	errSupersededLate = errors.New("the branch head moved while the repair was being verified")
+	errSuperseded       = errors.New("the branch head moved before the repair started")
+	errSupersededDuring = errors.New("the branch head moved while the repair was running")
+	errSupersededLate   = errors.New("the branch head moved while the repair was being verified")
 )
 
+// repairAt is the one repair path: a private worktree at revision, one agent
+// attempt kept honest by watching the branch head, the operator's verification,
+// then a fast-forward push or a pull request. prompt and message describe the
+// work, so a failing branch and a failing release share the same guarantees.
 func repairAt(ctx context.Context, cfg Config, revision, prompt, message string, checkLatest bool, repairKey string, log *slog.Logger, agent Agent) (string, error) {
 	report := observe(ctx)
 	if cfg.Timeout > 0 {
@@ -173,6 +184,12 @@ func repairAt(ctx context.Context, cfg Config, revision, prompt, message string,
 		ctx, cancel = context.WithTimeout(ctx, time.Duration(cfg.Timeout))
 		defer cancel()
 	}
+	// A repair must never outlive its base. The watcher below cancels this
+	// context as soon as the branch head moves, so an agent working on an
+	// already-superseded revision stops instead of running out its timeout.
+	ctx, cancelRepair := context.WithCancelCause(ctx)
+	defer cancelRepair(nil)
+
 	report(Progress{Phase: "repairing", Task: "Preparing a checkout at " + short(revision)})
 	clone := checkout{config: cfg}
 	if err := clone.open(ctx); err != nil {
@@ -187,8 +204,16 @@ func repairAt(ctx context.Context, cfg Config, revision, prompt, message string,
 			return "", fmt.Errorf("%w: %s is now at %s", errSuperseded, cfg.Branch, short(latest))
 		}
 	}
+	stopHeadWatch := func() {}
+	if cfg.Branch != "" && SHA(revision) {
+		stopHeadWatch = watchBranchHead(ctx, clone, cfg.Branch, revision, cancelRepair, repairHeadInterval(time.Duration(cfg.Poll)), log)
+	}
+	defer stopHeadWatch()
 	work, err := clone.repairWorktree(ctx, revision)
 	if err != nil {
+		if cause := repairSuperseded(ctx); cause != nil {
+			return "", cause
+		}
 		return "", err
 	}
 	if agent == nil {
@@ -196,27 +221,55 @@ func repairAt(ctx context.Context, cfg Config, revision, prompt, message string,
 	}
 	report(Progress{Phase: "repairing", Task: "Repairing " + short(revision)})
 	if _, err := agent.Execute(ctx, prompt+"\n\n"+instructions(cfg, work.config.Directory)); err != nil {
+		if cause := repairSuperseded(ctx); cause != nil {
+			return "", cause
+		}
 		return "", fmt.Errorf("repair agent: %w", err)
+	}
+	if cause := repairSuperseded(ctx); cause != nil {
+		return "", cause
 	}
 	if len(cfg.Verify) > 0 {
 		report(Progress{Phase: "verifying", Task: strings.Join(cfg.Verify, " ")})
 		if out, err := osrun.Run(ctx, work.config.Directory, nil, cfg.Verify...); err != nil {
+			if cause := repairSuperseded(ctx); cause != nil {
+				return "", cause
+			}
 			return "", fmt.Errorf("repair failed verification: %w: %s", err, truncate(out, 2000))
 		}
 	}
 	committed, err := work.commit(ctx, revision, message)
-	if err != nil || committed == "" {
+	if err != nil {
+		if cause := repairSuperseded(ctx); cause != nil {
+			return "", cause
+		}
 		return "", err
+	}
+	if committed == "" {
+		return "", nil
+	}
+	if cause := repairSuperseded(ctx); cause != nil {
+		return "", cause
 	}
 	if cfg.DryRun {
 		return "", errors.New("dry run: the repair was committed locally and not published")
 	}
-	if checkLatest && cfg.RepairMode != "pr" {
+	if checkLatest {
+		// A repair that took long enough for the branch to move is stale in
+		// either publication mode. A direct push would be refused by Git; a
+		// pull request would still point at the revision the branch has
+		// already left behind, so nobody should be asked to review it.
 		if _, err := work.git(ctx, "fetch", "--prune", "origin", "+refs/heads/"+cfg.Branch+":refs/remotes/origin/"+cfg.Branch); err != nil {
+			if cause := repairSuperseded(ctx); cause != nil {
+				return "", cause
+			}
 			return "", err
 		}
 		latest, err := work.branchHead(ctx)
 		if err != nil {
+			if cause := repairSuperseded(ctx); cause != nil {
+				return "", cause
+			}
 			return "", err
 		}
 		if latest != revision {
@@ -227,15 +280,80 @@ func repairAt(ctx context.Context, cfg Config, revision, prompt, message string,
 		report(Progress{Phase: "publishing", Task: "Opening a repair pull request"})
 		url, err := work.publishPR(ctx, committed, repairKey, message)
 		if err != nil {
+			if cause := repairSuperseded(ctx); cause != nil {
+				return "", cause
+			}
 			return "", fmt.Errorf("publish repair pull request: %w", err)
 		}
 		return url, nil
 	}
 	report(Progress{Phase: "publishing", Task: "Pushing " + short(committed) + " to " + cfg.Branch})
 	if err := work.publish(ctx, committed); err != nil {
+		if cause := repairSuperseded(ctx); cause != nil {
+			return "", cause
+		}
 		return "", fmt.Errorf("publish repair: %w", err)
 	}
 	return committed, nil
+}
+
+// repairHeadInterval is how often an in-flight repair checks whether the branch
+// has moved. It follows a short poll interval, and caps a long one so a repair
+// cannot keep working on a stale base for the whole poll.
+func repairHeadInterval(poll time.Duration) time.Duration {
+	if poll <= 0 || poll > time.Minute {
+		return time.Minute
+	}
+	return poll
+}
+
+// watchBranchHead cancels a repair as soon as the remote branch no longer
+// points at the revision the repair started from. It cancels with
+// errSupersededDuring; a transient remote read failure is retried on the next
+// tick, and the explicit check before publishing remains the final guard.
+func watchBranchHead(ctx context.Context, clone checkout, branch, revision string, cancel context.CancelCauseFunc, interval time.Duration, log *slog.Logger) func() {
+	if interval <= 0 {
+		return func() {}
+	}
+	watchCtx, stopWatch := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-watchCtx.Done():
+				return
+			case <-ticker.C:
+				latest, err := clone.remoteHead(watchCtx, branch)
+				if err != nil {
+					if log != nil && watchCtx.Err() == nil {
+						log.Debug("check branch head during repair", "error", err)
+					}
+					continue
+				}
+				if latest != revision {
+					cancel(fmt.Errorf("%w: %s is now at %s", errSupersededDuring, branch, short(latest)))
+					return
+				}
+			}
+		}
+	}()
+	return func() {
+		stopWatch()
+		<-done
+	}
+}
+
+// repairSuperseded returns the movement cause when the branch watcher canceled
+// this repair, or nil for any other error or cancellation.
+func repairSuperseded(ctx context.Context) error {
+	cause := context.Cause(ctx)
+	if errors.Is(cause, errSupersededDuring) {
+		return cause
+	}
+	return nil
 }
 
 // branchHead is the branch tip as the last fetch saw it.
@@ -245,6 +363,20 @@ func (g checkout) branchHead(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("resolve the branch head: %w", err)
 	}
 	return head, nil
+}
+
+// remoteHead reads the branch tip from the remote without changing the clone.
+// It is the cheap periodic read an in-flight repair uses.
+func (g checkout) remoteHead(ctx context.Context, branch string) (string, error) {
+	out, err := g.git(ctx, "ls-remote", "origin", "refs/heads/"+branch)
+	if err != nil {
+		return "", err
+	}
+	fields := strings.Fields(out)
+	if len(fields) == 0 || !SHA(fields[0]) {
+		return "", fmt.Errorf("remote branch %s has no usable head", branch)
+	}
+	return fields[0], nil
 }
 
 func names(checks []Check) []string {
