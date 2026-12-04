@@ -93,18 +93,35 @@ func TestStatusSnapshotReadsReleaseState(t *testing.T) {
 
 func TestStatusSnapshotReportsAPendingRelease(t *testing.T) {
 	cfg := workspace(t)
-	cfg.Release = &ReleaseConfig{Enabled: true}
+	cfg.Release = &ReleaseConfig{Enabled: true, Attempts: 4}
 	rc, _ := releaseConfig(cfg)
 	if err := os.MkdirAll(rc.StateDirectory, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	started := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	target := strings.Repeat("a", 40)
+	prepared := strings.Repeat("b", 40)
 	state := map[string]any{
 		"format": 1, "remote": rc.Remote, "branch": rc.Branch, "directory": rc.Directory,
-		"job": map[string]any{"target": "abc", "started": started.Format(time.RFC3339), "tries": 3, "phase": "preparing", "failure": "publish failed", "work_branch": "brb/release-test"},
+		"job": map[string]any{
+			"target": target, "started": started.Format(time.RFC3339), "tries": 3, "phase": "validating",
+			"failure": "publish failed", "work_branch": "brb/release-test",
+			"plan": map[string]any{"commit": prepared, "tag": "v1.2.3"},
+		},
 	}
 	data, _ := json.Marshal(state)
 	if err := os.WriteFile(filepath.Join(rc.StateDirectory, "state.json"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sessions := filepath.Join(rc.StateDirectory, "sessions")
+	if err := os.MkdirAll(sessions, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	transcript := strings.Join([]string{
+		`{"prompt":"# Release engineer\npublication instructions"}`,
+		`{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Verifying the tag.\n"}}}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(sessions, "session-test.jsonl"), []byte(transcript), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	status, err := StatusSnapshot(context.Background(), cfg)
@@ -119,6 +136,32 @@ func TestStatusSnapshotReportsAPendingRelease(t *testing.T) {
 	}
 	if status.Release.WorkBranch != "brb/release-test" {
 		t.Fatalf("release work branch = %q", status.Release.WorkBranch)
+	}
+	if status.Release.Target != target || status.Release.Commit != prepared || status.Release.Tag != "v1.2.3" {
+		t.Fatalf("release target/commit/tag = %+v", status.Release)
+	}
+	if status.Release.Phase != "validating" || status.Release.MaxTries != 4 {
+		t.Fatalf("release phase/attempts = %+v", status.Release)
+	}
+	if len(status.Release.Output) != 2 || status.Release.Output[1].Text != "Verifying the tag." {
+		t.Fatalf("release output = %+v", status.Release.Output)
+	}
+	if status.Release.OutputUpdated.IsZero() {
+		t.Fatal("release output timestamp is missing")
+	}
+
+	// The same job at its attempt limit is blocked, not still pending.
+	state["job"].(map[string]any)["tries"] = 4
+	data, _ = json.Marshal(state)
+	if err := os.WriteFile(filepath.Join(rc.StateDirectory, "state.json"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	blocked, err := StatusSnapshot(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if blocked.Release.Status != "blocked" || blocked.Release.Tries != 4 || blocked.Release.MaxTries != 4 {
+		t.Fatalf("exhausted release = %+v", blocked.Release)
 	}
 }
 

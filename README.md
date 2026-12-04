@@ -195,16 +195,23 @@ repo-bot watch --config repo-bot.json --ui-http
 `--ui-http` cannot be combined with `--ui-cert` or `--ui-key`.
 
 It shows the covered branch, current head, health and failing checks, repair
-attempts, the release duty's state, work branch and how long its current step
-has been running, and the last twenty observations. The live line follows release work
-through preparation, validation and publication, so a long preflight reports its
-actual phase instead of the label the duty started with. The page subscribes to
-`/api/status/stream`, which sends the whole snapshot as a server-sent event
-whenever the live phase or saved state changes; the browser reconnects on its
-own after the bot restarts. `/api/status` returns the same snapshot as plain JSON
-for scripts, and `/healthz` answers over the same listener for a liveness probe.
-The dashboard never writes state and has no authentication, which is why the
-default binds loopback.
+attempts, the release duty's state, and the last twenty observations. A release
+job gets its own section: the tag, the full target commit it is releasing, the
+prepared or released commit, the phase, work branch, attempt count, start and
+next-attempt times, failure detail, and a link to a published release. The live
+line follows release work through preparation, validation and publication, so a
+long preflight reports its actual phase instead of the label the duty started
+with. While a release job is pending, the section also shows the end of the
+newest release agent session: the agent's visible messages, tool titles, and
+errors, with a timestamp for the last update. Private reasoning and raw tool
+output are not shown. The page subscribes to `/api/status/stream`, which sends
+the whole snapshot as a server-sent event whenever the live phase or saved state
+changes; the browser reconnects on its own after the bot restarts.
+`/api/status` returns the same snapshot as plain JSON for scripts, and
+`/healthz` answers over the same listener for a liveness probe. The dashboard
+never writes state and has no authentication, which is why the default binds
+loopback. The agent output can contain repository or command text, so keep the
+listener on loopback or put an authenticating proxy in front of it.
 
 In a container the default loopback listener is not reachable from outside;
 listen on all interfaces and publish only the host's loopback:

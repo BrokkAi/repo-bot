@@ -40,3 +40,9 @@ made in the publication step.
 The package keeps durable state (`state.json`) and a daemon lock in its own
 state directory, and a working copy in its own checkout. A host must give it
 directories that no other duty shares.
+
+The ACP runner records each agent session under `sessions/` in that state
+directory. `ReadOutput` returns a bounded, display-only tail of the newest
+session for a dashboard: agent messages, tool titles, failures and agent
+stderr. It deliberately leaves out private reasoning (`agent_thought_chunk`)
+and raw tool output, and it never writes to the transcript.

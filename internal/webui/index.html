@@ -37,7 +37,7 @@ h1 { font-size: 20px; margin: 0; letter-spacing: .2px; }
   font-size: 12px; font-weight: 600; letter-spacing: .4px; text-transform: uppercase;
 }
 .badge.green { color: var(--green); border-color: color-mix(in srgb, var(--green) 50%, transparent); }
-.badge.red, .badge.error, .badge.unrepairable { color: var(--red); border-color: color-mix(in srgb, var(--red) 50%, transparent); }
+.badge.red, .badge.error, .badge.unrepairable, .badge.blocked { color: var(--red); border-color: color-mix(in srgb, var(--red) 50%, transparent); }
 .badge.pending, .badge.unknown { color: var(--yellow); border-color: color-mix(in srgb, var(--yellow) 50%, transparent); }
 .badge.repaired, .badge.released { color: var(--blue); border-color: color-mix(in srgb, var(--blue) 50%, transparent); }
 .badge.waiting, .badge.unreported { color: var(--muted); border-color: var(--border); }
@@ -66,6 +66,22 @@ td.time { color: var(--muted); white-space: nowrap; }
 td.head { color: var(--muted); word-break: break-all; }
 tr:last-child td { border-bottom: 0; }
 .empty { color: var(--muted); font-style: italic; }
+.facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-bottom: 4px; }
+.fact { min-width: 0; }
+.fact .label { margin-bottom: 4px; }
+.fact .value { font-size: 13px; }
+.mono { word-break: break-all; }
+.muted { color: var(--muted); font-size: 11px; }
+.release-link { margin: 12px 0 0; font-size: 12.5px; }
+#release-detail-wrap { margin-top: 14px; }
+.output-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 16px 0 8px; }
+.output-head .label { margin-bottom: 0; }
+.output-lines { background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px; padding: 10px 12px; max-height: 420px; overflow: auto; }
+.output-line { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12.5px; padding: 2px 0; }
+.output-line.message { color: #c9d1d9; }
+.output-line.tool { color: var(--blue); }
+.output-line.error { color: var(--red); }
+.output-line.status { color: var(--muted); }
 .error-banner { display: none; background: #3d1418; border: 1px solid #f8514966; color: #ffb3ad; border-radius: 8px; padding: 10px 14px; margin: 12px 0; overflow-wrap: anywhere; }
 .error-banner.visible { display: block; }
 footer { color: var(--muted); font-size: 11px; margin-top: 22px; display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
@@ -82,6 +98,10 @@ a:hover { text-decoration: underline; }
   .value.small { font-size: 12px; }
   .section { padding: 12px; margin: 10px 0; }
   .section h2 { font-size: 12px; }
+  .facts { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .fact .value { font-size: 12px; }
+  .output-lines { max-height: 300px; padding: 8px 10px; }
+  .output-line { font-size: 12px; }
   th:nth-child(4), td:nth-child(4),
   th:nth-child(5), td:nth-child(5) { display: none; }
   th:nth-child(1), td:nth-child(1) { width: 26%; }
@@ -107,8 +127,34 @@ a:hover { text-decoration: underline; }
     <div class="card"><div class="label">Branch head</div><div class="value" id="head">—</div></div>
     <div class="card"><div class="label">Last observed</div><div class="value small" id="observed">—</div></div>
     <div class="card"><div class="label">Repair attempts</div><div class="value" id="attempts">0</div></div>
-    <div class="card"><div class="label">Release</div><div class="value"><span class="badge unknown" id="release-status">unknown</span></div><div class="value small" id="release-detail"></div><div class="value small" id="release-branch" hidden></div></div>
+    <div class="card"><div class="label">Release</div><div class="value"><span class="badge unknown" id="release-status">unknown</span></div><div class="value small" id="release-detail"></div><div class="value small" id="release-target-card" hidden></div></div>
   </div>
+
+  <section class="section" id="release-section" hidden>
+    <h2>Release job</h2>
+    <div class="facts">
+      <div class="fact"><div class="label">Tag</div><div class="value small" id="release-tag">—</div></div>
+      <div class="fact"><div class="label">Target commit</div><div class="value small mono" id="release-target">—</div></div>
+      <div class="fact"><div class="label" id="release-commit-label">Commit</div><div class="value small mono" id="release-commit">—</div></div>
+      <div class="fact"><div class="label">Phase</div><div class="value small" id="release-phase">—</div></div>
+      <div class="fact"><div class="label">Work branch</div><div class="value small" id="release-work-branch">—</div></div>
+      <div class="fact"><div class="label">Attempts</div><div class="value small" id="release-attempts">—</div></div>
+      <div class="fact"><div class="label">Started</div><div class="value small" id="release-started">—</div></div>
+      <div class="fact" id="release-released-fact" hidden><div class="label">Released</div><div class="value small" id="release-released">—</div></div>
+      <div class="fact" id="release-retry-fact" hidden><div class="label">Next attempt</div><div class="value small" id="release-retry">—</div></div>
+    </div>
+    <div class="release-link" id="release-link-wrap" hidden><a id="release-link" target="_blank" rel="noreferrer noopener">Open release</a></div>
+    <div id="release-detail-wrap" hidden>
+      <div class="label">Detail</div>
+      <pre class="detail" id="release-failure"></pre>
+    </div>
+    <div class="output-head">
+      <span class="label">Agent output</span>
+      <span class="muted" id="release-output-meta"></span>
+    </div>
+    <div class="output-lines" id="release-output"></div>
+    <div class="empty" id="release-output-empty" hidden>No release agent output yet.</div>
+  </section>
 
   <section class="section" id="failing-section" hidden>
     <h2>Failing checks</h2>
@@ -139,7 +185,7 @@ a:hover { text-decoration: underline; }
 <script>
 (() => {
   const $ = (id) => document.getElementById(id);
-  const stateClasses = ["green", "red", "pending", "repaired", "unrepairable", "error", "unknown", "released", "waiting", "unreported", "disabled"];
+  const stateClasses = ["green", "red", "pending", "repaired", "unrepairable", "error", "unknown", "released", "waiting", "unreported", "disabled", "blocked"];
   let latestStatus = null;
 
   function setBadge(node, value) {
@@ -172,6 +218,12 @@ a:hover { text-decoration: underline; }
     return Math.floor(hours / 24) + "d " + (hours % 24) + "h";
   }
 
+  function hasTime(value) {
+    if (!value) return false;
+    const date = new Date(value);
+    return !Number.isNaN(date.getTime()) && date.getUTCFullYear() >= 2000;
+  }
+
   function liveLabel(live) {
     const running = elapsed(live.since);
     return [live.phase, live.task, running ? "for " + running : ""]
@@ -182,11 +234,92 @@ a:hover { text-decoration: underline; }
     if (release.enabled === false) return "disabled";
     const parts = [];
     if (release.tag) parts.push(release.tag);
+    else if (release.status === "pending" && release.phase) parts.push(release.phase);
     else if (release.detail) parts.push(release.detail);
-    if (release.tries) parts.push("attempt " + release.tries);
+    if (release.tries) {
+      parts.push(release.max_tries ? "attempt " + release.tries + "/" + release.max_tries : "attempt " + release.tries);
+    }
     const running = elapsed(release.started);
     if (running) parts.push(running);
     return parts.join(" · ");
+  }
+
+  function safeURL(value) {
+    if (!value) return "";
+    try {
+      const url = new URL(value);
+      return url.protocol === "http:" || url.protocol === "https:" ? url.href : "";
+    } catch (_) {
+      return "";
+    }
+  }
+
+  function startedLabel(release) {
+    if (!hasTime(release.started)) return "";
+    const running = elapsed(release.started);
+    return when(release.started) + (running ? " (" + running + ")" : "");
+  }
+
+  function renderRelease(release) {
+    const enabled = release.enabled !== false;
+    const hasDetails = release.status === "pending" || release.status === "blocked" ||
+      release.status === "unknown" || release.status === "released" ||
+      Boolean(release.tag || release.commit || release.target || release.detail || hasTime(release.released_at));
+    $("release-section").hidden = !enabled || !hasDetails;
+    const targetCard = $("release-target-card");
+    if (release.target) {
+      targetCard.hidden = false;
+      targetCard.textContent = "target " + release.target;
+      targetCard.title = release.target;
+    } else {
+      targetCard.hidden = true;
+      targetCard.textContent = "";
+    }
+    if (!enabled || !hasDetails) return;
+
+    setText("release-tag", release.tag);
+    setText("release-target", release.target);
+    setText("release-commit", release.commit);
+    setText("release-commit-label", release.status === "released" ? "Released commit" : "Commit");
+    setText("release-phase", release.phase);
+    setText("release-work-branch", release.work_branch);
+    setText("release-attempts", release.tries ? release.tries + (release.max_tries ? " / " + release.max_tries : "") : "");
+    setText("release-started", startedLabel(release));
+    $("release-released-fact").hidden = !hasTime(release.released_at);
+    setText("release-released", hasTime(release.released_at) ? when(release.released_at) : "");
+    $("release-retry-fact").hidden = !hasTime(release.retry_at);
+    setText("release-retry", hasTime(release.retry_at) ? when(release.retry_at) : "");
+
+    const url = safeURL(release.url);
+    $("release-link-wrap").hidden = !url;
+    if (url) {
+      $("release-link").href = url;
+      $("release-link").textContent = release.status === "released" ? "Open release" : "Publication receipt";
+    }
+
+    const detail = release.detail || "";
+    $("release-detail-wrap").hidden = !detail;
+    $("release-failure").textContent = detail;
+
+    const output = Array.isArray(release.output) ? release.output : [];
+    const outputNode = $("release-output");
+    outputNode.textContent = "";
+    for (const item of output) {
+      const kind = ["message", "tool", "error", "status"].includes(item.kind) ? item.kind : "message";
+      const line = document.createElement("div");
+      line.className = "output-line " + kind;
+      line.textContent = kind === "tool" ? "› " + item.text : item.text;
+      outputNode.appendChild(line);
+    }
+    $("release-output-empty").hidden = output.length !== 0;
+    outputNode.hidden = output.length === 0;
+    $("release-output-meta").textContent = outputAgeLabel(release);
+  }
+
+  function outputAgeLabel(release) {
+    const output = Array.isArray(release.output) ? release.output : [];
+    const age = elapsed(release.output_updated);
+    return output.length && age ? "updated " + age + " ago" : "";
   }
 
   function render(status) {
@@ -228,17 +361,9 @@ a:hover { text-decoration: underline; }
     $("release-detail").textContent = releaseLabel(release);
     $("release-detail").title = [
       release.detail,
-      release.started ? "started " + when(release.started) : "",
+      hasTime(release.started) ? "started " + when(release.started) : "",
     ].filter(Boolean).join(" · ");
-    const releaseBranch = $("release-branch");
-    if (release.work_branch) {
-      releaseBranch.hidden = false;
-      releaseBranch.textContent = "branch " + release.work_branch;
-      releaseBranch.title = release.work_branch;
-    } else {
-      releaseBranch.hidden = true;
-      releaseBranch.textContent = "";
-    }
+    renderRelease(release);
 
     const history = status.history || [];
     const body = $("history");
@@ -283,6 +408,8 @@ a:hover { text-decoration: underline; }
     if (live && (live.phase || live.task)) $("live").textContent = liveLabel(live);
     const release = latestStatus.release || { enabled: false, status: "disabled" };
     $("release-detail").textContent = releaseLabel(release);
+    $("release-started").textContent = startedLabel(release) || "—";
+    $("release-output-meta").textContent = outputAgeLabel(release);
   }, 10000);
 
   function connect() {

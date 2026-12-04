@@ -41,16 +41,35 @@ type LiveStatus struct {
 
 // ReleaseStatus summarizes the release duty's durable state.
 type ReleaseStatus struct {
-	Enabled    bool      `json:"enabled"`
-	Status     string    `json:"status"`
-	Tag        string    `json:"tag,omitempty"`
+	Enabled bool   `json:"enabled"`
+	Status  string `json:"status"`
+	Tag     string `json:"tag,omitempty"`
+	// Target is the frozen commit the pending job releases. Commit is the
+	// prepared publication commit while the job is pending, and the verified
+	// commit after it succeeds.
+	Target     string    `json:"target,omitempty"`
 	Commit     string    `json:"commit,omitempty"`
 	URL        string    `json:"url,omitempty"`
 	Detail     string    `json:"detail,omitempty"`
+	Phase      string    `json:"phase,omitempty"`
 	Tries      int       `json:"tries,omitempty"`
+	MaxTries   int       `json:"max_tries,omitempty"`
 	Started    time.Time `json:"started,omitempty"`
+	RetryAt    time.Time `json:"retry_at,omitempty"`
 	WorkBranch string    `json:"work_branch,omitempty"`
 	ReleasedAt time.Time `json:"released_at,omitempty"`
+	// Output is the visible end of the newest release agent session, and
+	// OutputUpdated is when that transcript last changed. Both disappear when
+	// no release job is pending.
+	Output        []ReleaseOutput `json:"output,omitempty"`
+	OutputUpdated time.Time       `json:"output_updated,omitempty"`
+}
+
+// ReleaseOutput is one displayable item from the release agent's transcript.
+// Kind is "message", "tool", "error" or "status".
+type ReleaseOutput struct {
+	Kind string `json:"kind"`
+	Text string `json:"text"`
 }
 
 // StatusHistory is one saved observation, newest first in Status.History.
@@ -220,7 +239,7 @@ func releaseStatusFor(ctx context.Context, cfg Config, head string) *ReleaseStat
 	if err != nil {
 		return &ReleaseStatus{Enabled: true, Status: "unknown", Detail: err.Error()}
 	}
-	status := &ReleaseStatus{Enabled: true, Status: "waiting"}
+	status := &ReleaseStatus{Enabled: true, Status: "waiting", MaxTries: rc.Attempts}
 	if state == nil {
 		return status
 	}
@@ -228,13 +247,32 @@ func releaseStatusFor(ctx context.Context, cfg Config, head string) *ReleaseStat
 	if state.Job != nil {
 		status.Status = "pending"
 		status.Tries = state.Job.Tries
+		// The engine reports a job that has spent its budget as blocked. Show
+		// the same state instead of a pending badge that will never move.
+		if status.Tries >= status.MaxTries && (state.Job.Failure != "" || state.Job.SetupFailure != "") {
+			status.Status = "blocked"
+		}
 		status.Started = state.Job.Started
 		status.WorkBranch = state.Job.WorkBranch
-		status.Detail = firstNonEmpty(state.Job.SetupFailure, state.Job.Failure, state.Job.Interruption, state.Job.Phase)
+		status.Phase = state.Job.Phase
+		status.RetryAt = state.Job.RetryAt
+		status.Target = state.Job.Target
+		status.Detail = firstNonEmpty(state.Job.SetupFailure, state.Job.Failure, state.Job.Interruption)
 		if state.Job.Plan != nil {
 			status.Tag, status.Commit = state.Job.Plan.Tag, state.Job.Plan.Commit
 		} else if state.Job.Candidate != nil {
 			status.Tag, status.Commit, status.URL = state.Job.Candidate.Tag, state.Job.Candidate.Commit, state.Job.Candidate.URL
+		}
+		// The transcript is the release agent's actual output. Read it only
+		// while a job is pending: once a release is verified the durable
+		// receipt is the useful record, and the newest session may be an
+		// unrelated triage.
+		items, updated := releasebot.ReadOutput(rc, releasebot.DefaultOutputLimit)
+		if len(items) > 0 {
+			for _, item := range items {
+				status.Output = append(status.Output, ReleaseOutput{Kind: item.Kind, Text: item.Text})
+			}
+			status.OutputUpdated = updated
 		}
 		return status
 	}

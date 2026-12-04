@@ -147,14 +147,40 @@ func TestDashboardShowsTheWholeCommitSHA(t *testing.T) {
 		`setText("head", status.head)`,
 		`head.textContent = entry.head`,
 		`"pushed " + entry.pushed`,
+		`setText("release-target", release.target)`,
+		`setText("release-commit", release.commit)`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("the dashboard must show the full commit SHA, missing %q", want)
 		}
 	}
-	for _, abbreviated := range []string{`short(entry.head)`, `short(status.head)`, `short(entry.pushed)`} {
+	for _, abbreviated := range []string{`short(entry.head)`, `short(status.head)`, `short(entry.pushed)`, `short(release.target)`, `short(release.commit)`} {
 		if strings.Contains(body, abbreviated) {
 			t.Fatalf("the dashboard abbreviates a commit SHA: %q", abbreviated)
+		}
+	}
+}
+
+func TestDashboardShowsReleaseJobOutput(t *testing.T) {
+	server := &Server{Source: func(context.Context) (any, error) {
+		return map[string]any{"repo": "acme/orchard"}, nil
+	}}
+	httpServer := httptest.NewServer(server.Handler())
+	defer httpServer.Close()
+	_, body := get(t, httpServer.URL+"/")
+	for _, want := range []string{
+		`id="release-section"`,
+		`id="release-target"`,
+		`id="release-commit"`,
+		`id="release-phase"`,
+		`id="release-attempts"`,
+		`id="release-output"`,
+		`release.output`,
+		`release.output_updated`,
+		`release.max_tries`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("the dashboard must show the release job, missing %q", want)
 		}
 	}
 }
