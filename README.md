@@ -169,11 +169,24 @@ least 16 characters.
 repo-bot watch --config repo-bot.json --ui-address 127.0.0.1:8090
 ```
 
+The dashboard speaks HTTPS. Without a configured certificate it generates a
+self-signed one at startup, so the browser warns until you accept it; the
+certificate is fresh on every start, so the warning returns after a restart. To
+serve a trusted or long-lived certificate, pass a PEM certificate and key:
+
+```sh
+repo-bot watch --config repo-bot.json --ui-address 127.0.0.1:8090 \
+  --ui-cert /etc/repo-bot/dashboard.crt --ui-key /etc/repo-bot/dashboard.key
+```
+
+The two flags must be set together, and both need `--ui-address`.
+
 It shows the covered branch, current head, health and failing checks, repair
 attempts, the release duty's state, and the last twenty observations. The page
-polls `/api/status` every five seconds; `/healthz` is there for a liveness probe.
-The dashboard never writes state and has no authentication, so bind it to
-loopback unless the network is trusted. An empty `--ui-address` keeps it off.
+polls `/api/status` every five seconds; `/healthz` answers over the same HTTPS
+listener for a liveness probe. The dashboard never writes state and has no
+authentication, so bind it to loopback unless the network is trusted. An empty
+`--ui-address` keeps it off.
 
 In a container, listen on all interfaces and publish only the host's loopback:
 
@@ -181,6 +194,9 @@ In a container, listen on all interfaces and publish only the host's loopback:
 Exec=watch --config /etc/repo-bot/repo-bot.json --ui-address=0.0.0.0:8090
 PublishPort=127.0.0.1:8090:8090
 ```
+
+To serve your own certificate from a container, mount the PEM files and add
+`--ui-cert` and `--ui-key` to the `Exec` line.
 
 ## Safety rails
 

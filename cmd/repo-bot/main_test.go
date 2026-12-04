@@ -58,6 +58,42 @@ func TestWatchRejectsUnexpectedArguments(t *testing.T) {
 	}
 }
 
+func TestWatchRejectsAHalfConfiguredCertificate(t *testing.T) {
+	var out, errOut bytes.Buffer
+	err := watch(context.Background(), []string{
+		"--ui-address", "127.0.0.1:8090",
+		"--ui-cert", "dashboard.crt",
+	}, &out, &errOut)
+	if err == nil || !strings.Contains(err.Error(), "--ui-key") {
+		t.Fatalf("certificate without a key: %v", err)
+	}
+}
+
+func TestWatchRejectsACertificateWithoutADashboard(t *testing.T) {
+	var out, errOut bytes.Buffer
+	err := watch(context.Background(), []string{
+		"--ui-cert", "dashboard.crt",
+		"--ui-key", "dashboard.key",
+	}, &out, &errOut)
+	if err == nil || !strings.Contains(err.Error(), "--ui-address") {
+		t.Fatalf("certificate without an address: %v", err)
+	}
+}
+
+func TestWatchAcceptsAConfiguredCertificatePair(t *testing.T) {
+	// With both certificate flags accepted, the missing repository
+	// configuration is still the error, not a flag complaint.
+	var out, errOut bytes.Buffer
+	err := watch(context.Background(), []string{
+		"--ui-address", "127.0.0.1:8090",
+		"--ui-cert", "dashboard.crt",
+		"--ui-key", "dashboard.key",
+	}, &out, &errOut)
+	if err == nil || !strings.Contains(err.Error(), "--config") {
+		t.Fatalf("configured certificate pair: %v", err)
+	}
+}
+
 func TestServerModeStillParsesItsOwnFlags(t *testing.T) {
 	// The watch subcommand must not swallow the server's flags: a missing data
 	// root is still the server's error, not watch's.

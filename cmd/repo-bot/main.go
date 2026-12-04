@@ -70,7 +70,9 @@ func watch(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	allowUnverified := fs.Bool("allow-unverified", false, "publish repairs without a verification command")
 	once := fs.Bool("once", false, "observe once and exit")
 	level := fs.String("log-level", "info", "least severe record to log: debug, info, warn or error")
-	uiAddress := fs.String("ui-address", "", "optional status dashboard listen address, such as 127.0.0.1:8090; empty disables it")
+	uiAddress := fs.String("ui-address", "", "optional status dashboard HTTPS listen address, such as 127.0.0.1:8090; empty disables it")
+	uiCert := fs.String("ui-cert", "", "PEM certificate for the status dashboard (default: a generated self-signed certificate)")
+	uiKey := fs.String("ui-key", "", "PEM private key for --ui-cert")
 	showVersion := fs.Bool("version", false, "print the version and exit")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -84,6 +86,12 @@ func watch(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected arguments: %s", strings.Join(fs.Args(), " "))
+	}
+	if (*uiCert == "") != (*uiKey == "") {
+		return errors.New("--ui-cert and --ui-key must be set together")
+	}
+	if *uiAddress == "" && *uiCert != "" {
+		return errors.New("--ui-cert and --ui-key need --ui-address")
 	}
 	var logLevel slog.Level
 	if err := logLevel.UnmarshalText([]byte(*level)); err != nil {
@@ -100,7 +108,7 @@ func watch(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		go func() {
 			err := webui.Serve(ctx, *uiAddress, func(ctx context.Context) (any, error) {
 				return repobot.StatusSnapshot(ctx, cfg)
-			}, log)
+			}, log, webui.Certificates{CertFile: *uiCert, KeyFile: *uiKey})
 			if err != nil && !errors.Is(err, context.Canceled) {
 				log.Error("Web UI stopped", "error", err)
 			}
