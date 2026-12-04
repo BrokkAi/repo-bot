@@ -141,3 +141,19 @@ func TestFirstReleaseCanPrepareInfrastructureBeforePublication(t *testing.T) {
 		t.Fatal("first release did not finish from the validated setup commit")
 	}
 }
+
+func TestLaterBranchCommitsDoNotInvalidateThePreparedRelease(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	if err := f.engine.git.open(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// A commit that lands after the job target belongs to the next release.
+	writeTestFile(t, filepath.Join(f.source, "later"), "later release work")
+	localGit(t, f.source, "add", "later")
+	localGit(t, f.source, "commit", "-m", "later release work")
+	localGit(t, f.source, "push", "origin", "master")
+	if err := f.engine.validatePublication(ctx, f.head, f.plan()); err != nil {
+		t.Fatalf("a later branch commit invalidated the frozen target: %v", err)
+	}
+}

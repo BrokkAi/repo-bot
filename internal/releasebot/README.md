@@ -11,6 +11,8 @@ A release is four steps, run by the agent under the engine's gates:
 
 1. **prepare** — build the change set for the unreleased commits, using the
    repository's own release procedure. The prepared commit and tag are binding.
+   The job target is frozen at start; commits that land after it belong to the
+   next release.
 2. **preflight** — prove publishability without publishing: build and package
    for every destination, confirm the version is available, and confirm the
    actual publishing identity has permission. A failed check stops the release.
