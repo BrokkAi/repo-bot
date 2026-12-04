@@ -51,9 +51,11 @@ func Watch(ctx context.Context, cfg Config, log *slog.Logger, once bool) error {
 		p = history(observations, p)
 		p.WakeAt = wake
 		mu.Unlock()
+		setLiveStatus(p)
 		outer(p)
 	}
 	ctx = WithProgress(ctx, report)
+	defer clearLiveStatus()
 	report(Progress{Phase: "starting", Task: "Loading saved observations"})
 	// A standalone watch never needs Town's repository inventory. Branch
 	// health is the whole job, plus the release duty when it is enabled; the

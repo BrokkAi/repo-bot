@@ -161,6 +161,27 @@ The endpoints are `GET /v1/healthz`, `GET /v1/identity`, `POST /v1/run`,
 bearer token. The bot refuses to start without a data root and a token of at
 least 16 characters.
 
+## Status dashboard
+
+`watch` can serve a small read-only dashboard. It is off unless asked for:
+
+```sh
+repo-bot watch --config repo-bot.json --ui-address 127.0.0.1:8090
+```
+
+It shows the covered branch, current head, health and failing checks, repair
+attempts, the release duty's state, and the last twenty observations. The page
+polls `/api/status` every five seconds; `/healthz` is there for a liveness probe.
+The dashboard never writes state and has no authentication, so bind it to
+loopback unless the network is trusted. An empty `--ui-address` keeps it off.
+
+In a container, listen on all interfaces and publish only the host's loopback:
+
+```ini
+Exec=watch --config /etc/repo-bot/repo-bot.json --ui-address=0.0.0.0:8090
+PublishPort=127.0.0.1:8090:8090
+```
+
 ## Safety rails
 
 A bot that pushes to your default branch deserves scrutiny. These are the

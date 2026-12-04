@@ -26,6 +26,7 @@ import (
 	"github.com/BrokkAi/repo-bot/internal/botapi/botserver"
 	repobot "github.com/BrokkAi/repo-bot/internal/repobot"
 	"github.com/BrokkAi/repo-bot/internal/toolchain"
+	"github.com/BrokkAi/repo-bot/internal/webui"
 )
 
 var version = "dev"
@@ -69,6 +70,7 @@ func watch(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	allowUnverified := fs.Bool("allow-unverified", false, "publish repairs without a verification command")
 	once := fs.Bool("once", false, "observe once and exit")
 	level := fs.String("log-level", "info", "least severe record to log: debug, info, warn or error")
+	uiAddress := fs.String("ui-address", "", "optional status dashboard listen address, such as 127.0.0.1:8090; empty disables it")
 	showVersion := fs.Bool("version", false, "print the version and exit")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -92,6 +94,18 @@ func watch(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	log := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: logLevel})).With("bot", "repo-bot")
+	if *uiAddress != "" {
+		// The dashboard is optional: a bind failure is reported, but it must
+		// never stop the repository duties.
+		go func() {
+			err := webui.Serve(ctx, *uiAddress, func(ctx context.Context) (any, error) {
+				return repobot.StatusSnapshot(ctx, cfg)
+			}, log)
+			if err != nil && !errors.Is(err, context.Canceled) {
+				log.Error("Web UI stopped", "error", err)
+			}
+		}()
+	}
 	return repobot.Watch(ctx, cfg, log, *once)
 }
 

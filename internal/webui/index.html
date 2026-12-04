@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Repo Bot status</title>
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #0d1117;
+  --panel: #161b22;
+  --panel-2: #1c2330;
+  --border: #30363d;
+  --text: #e6edf3;
+  --muted: #8b949e;
+  --green: #3fb950;
+  --red: #f85149;
+  --yellow: #d29922;
+  --blue: #58a6ff;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+main { max-width: 1100px; margin: 0 auto; padding: 28px 20px 48px; }
+header { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin-bottom: 4px; }
+h1 { font-size: 20px; margin: 0; letter-spacing: .2px; }
+.branch { color: var(--muted); }
+.job { color: var(--muted); font-size: 12px; margin-bottom: 4px; overflow-wrap: anywhere; }
+.live { color: var(--blue); font-size: 12.5px; margin: 4px 0 16px; }
+.badge {
+  display: inline-block; padding: 2px 9px; border-radius: 999px; border: 1px solid var(--border);
+  font-size: 12px; font-weight: 600; letter-spacing: .4px; text-transform: uppercase;
+}
+.badge.green { color: var(--green); border-color: color-mix(in srgb, var(--green) 50%, transparent); }
+.badge.red, .badge.error, .badge.unrepairable { color: var(--red); border-color: color-mix(in srgb, var(--red) 50%, transparent); }
+.badge.pending, .badge.unknown { color: var(--yellow); border-color: color-mix(in srgb, var(--yellow) 50%, transparent); }
+.badge.repaired, .badge.released { color: var(--blue); border-color: color-mix(in srgb, var(--blue) 50%, transparent); }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; margin: 18px 0; }
+.card { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 14px 16px; min-width: 0; }
+.label { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .7px; margin-bottom: 6px; }
+.value { font-size: 15px; overflow-wrap: anywhere; }
+.value.small { font-size: 13px; }
+.section { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 14px 16px; margin: 12px 0; }
+.section h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .7px; color: var(--muted); margin: 0 0 10px; }
+ul.checks { margin: 0; padding-left: 18px; }
+ul.checks li { margin: 3px 0; }
+pre.detail { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: #c9d1d9; font-size: 12.5px; max-height: 340px; overflow: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+th { color: var(--muted); font-weight: 500; font-size: 11px; text-transform: uppercase; letter-spacing: .5px; }
+td.time { color: var(--muted); white-space: nowrap; }
+td.head { color: var(--muted); }
+tr:last-child td { border-bottom: 0; }
+.empty { color: var(--muted); font-style: italic; }
+.error-banner { display: none; background: #3d1418; border: 1px solid #f8514966; color: #ffb3ad; border-radius: 8px; padding: 10px 14px; margin: 12px 0; overflow-wrap: anywhere; }
+.error-banner.visible { display: block; }
+footer { color: var(--muted); font-size: 11px; margin-top: 22px; display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+a { color: var(--blue); text-decoration: none; }
+a:hover { text-decoration: underline; }
+@media (max-width: 560px) { main { padding: 18px 12px 36px; } h1 { font-size: 17px; } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1 id="repo">Repo Bot</h1>
+    <span class="branch" id="branch"></span>
+    <span class="badge unknown" id="health">unknown</span>
+  </header>
+  <div class="job" id="job"></div>
+  <div class="live" id="live" hidden></div>
+  <div class="error-banner" id="error"></div>
+
+  <div class="grid">
+    <div class="card"><div class="label">Branch head</div><div class="value" id="head">—</div></div>
+    <div class="card"><div class="label">Last observed</div><div class="value small" id="observed">—</div></div>
+    <div class="card"><div class="label">Repair attempts</div><div class="value" id="attempts">0</div></div>
+    <div class="card"><div class="label">Release</div><div class="value"><span class="badge unknown" id="release-status">unknown</span></div><div class="value small" id="release-detail"></div></div>
+  </div>
+
+  <section class="section" id="failing-section" hidden>
+    <h2>Failing checks</h2>
+    <ul class="checks" id="failing"></ul>
+  </section>
+
+  <section class="section" id="detail-section" hidden>
+    <h2>Detail</h2>
+    <pre class="detail" id="detail"></pre>
+  </section>
+
+  <section class="section">
+    <h2>Recent observations</h2>
+    <table>
+      <thead><tr><th>Time</th><th>Head</th><th>Health</th><th>Attempts</th><th>Detail</th></tr></thead>
+      <tbody id="history"></tbody>
+    </table>
+    <div class="empty" id="history-empty" hidden>No observations yet.</div>
+  </section>
+
+  <footer>
+    <span>Repo Bot status · optional dashboard</span>
+    <span id="generated"></span>
+  </footer>
+</main>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const stateClasses = ["green", "red", "pending", "repaired", "unrepairable", "error", "unknown", "released"];
+  let loading = false;
+
+  function setBadge(node, value) {
+    const text = (value || "unknown").toLowerCase();
+    node.textContent = text;
+    node.className = "badge " + (stateClasses.includes(text) ? text : "unknown");
+  }
+
+  function setText(id, value) {
+    $(id).textContent = value == null || value === "" ? "—" : String(value);
+  }
+
+  function when(value) {
+    if (!value) return "—";
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime()) || date.getUTCFullYear() < 2000) return "—";
+    return date.toLocaleString();
+  }
+
+  function short(value) {
+    return value ? value.slice(0, 8) : "—";
+  }
+
+  function render(status) {
+    setText("repo", status.repo || "Repo Bot");
+    setText("branch", status.branch ? "@" + status.branch : "");
+    setBadge($("health"), status.health);
+    setText("job", status.job ? "job: " + status.job : "");
+    const live = status.live;
+    const liveNode = $("live");
+    if (live && (live.phase || live.task)) {
+      liveNode.hidden = false;
+      liveNode.textContent = [live.phase, live.task].filter(Boolean).join(" · ");
+    } else {
+      liveNode.hidden = true;
+    }
+    setText("head", short(status.head));
+    $("head").title = status.head || "";
+    setText("observed", when(status.observed_at));
+    setText("attempts", status.attempts || 0);
+
+    const failing = status.failing || [];
+    $("failing-section").hidden = failing.length === 0;
+    const list = $("failing");
+    list.textContent = "";
+    for (const check of failing) {
+      const item = document.createElement("li");
+      item.textContent = check;
+      list.appendChild(item);
+    }
+
+    const detail = status.detail || "";
+    $("detail-section").hidden = !detail;
+    $("detail").textContent = detail;
+
+    const release = status.release || { enabled: false, status: "disabled" };
+    setBadge($("release-status"), release.enabled === false ? "disabled" : release.status);
+    let releaseDetail = "";
+    if (release.enabled === false) releaseDetail = "disabled";
+    else if (release.tag) releaseDetail = release.tag + (release.tries ? " · attempt " + release.tries : "");
+    else if (release.detail) releaseDetail = release.detail;
+    $("release-detail").textContent = releaseDetail;
+    $("release-detail").title = release.detail || "";
+
+    const history = status.history || [];
+    const body = $("history");
+    body.textContent = "";
+    $("history-empty").hidden = history.length !== 0;
+    for (const entry of history) {
+      const row = document.createElement("tr");
+      const time = document.createElement("td");
+      time.className = "time";
+      time.textContent = when(entry.at);
+      const head = document.createElement("td");
+      head.className = "head";
+      head.textContent = short(entry.head);
+      head.title = entry.head || "";
+      const health = document.createElement("td");
+      const badge = document.createElement("span");
+      setBadge(badge, entry.health || (entry.error ? "error" : "unknown"));
+      health.appendChild(badge);
+      const attempts = document.createElement("td");
+      attempts.textContent = String(entry.attempts || 0);
+      const detailCell = document.createElement("td");
+      detailCell.textContent = entry.error || entry.detail || (entry.pushed ? "pushed " + short(entry.pushed) : "");
+      row.append(time, head, health, attempts, detailCell);
+      body.appendChild(row);
+    }
+
+    setText("generated", "updated " + new Date().toLocaleTimeString());
+    $("error").classList.remove("visible");
+  }
+
+  async function load() {
+    if (loading) return;
+    loading = true;
+    try {
+      const response = await fetch("/api/status", { cache: "no-store" });
+      const text = await response.text();
+      if (!response.ok) throw new Error(text || response.statusText);
+      render(JSON.parse(text));
+    } catch (error) {
+      const banner = $("error");
+      banner.textContent = "Status unavailable: " + error.message;
+      banner.classList.add("visible");
+    } finally {
+      loading = false;
+    }
+  }
+
+  load();
+  setInterval(load, 5000);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) load();
+  });
+})();
+</script>
+</body>
+</html>
