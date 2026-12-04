@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/BrokkAi/acp-go/runner"
+
+	"github.com/BrokkAi/repo-bot/internal/toolchain"
 )
 
 type Duration time.Duration
@@ -56,6 +58,13 @@ type Config struct {
 	MaxRepairs int `json:"max_repairs"`
 	// Verify is the operator's command. A repair is pushed only when it passes.
 	Verify []string `json:"verify,omitempty"`
+	// Job is the repository job definition to read after checkout. A relative
+	// path is read from the checked-out revision; an absolute path is read
+	// from the container filesystem.
+	Job string `json:"job,omitempty"`
+	// Setup is the deployment-level setup step list used when no job file is
+	// named. A job file's setup steps replace it.
+	Setup []toolchain.Step `json:"setup,omitempty"`
 	// AllowUnverified publishes a repair without a Verify command. It exists
 	// for a repository with no meaningful check, and it is off by default:
 	// pushing an agent's work to a branch nobody verified is the most
@@ -66,6 +75,9 @@ type Config struct {
 	// Release enables and tunes the release duty. Absent or disabled, this bot
 	// only observes and repairs.
 	Release *ReleaseConfig `json:"release,omitempty"`
+	// jobPath remembers a job file already loaded, so later runs in the same
+	// process re-read it instead of treating the cleared Job field as "none".
+	jobPath string
 }
 
 // ReleaseConfig configures the release duty. The zero value is disabled, so a
@@ -244,7 +256,7 @@ func (c Config) validate(allowDefaultBranch bool) error {
 	if c.Directory == "" || c.StateDirectory == "" {
 		return errors.New("directory and state_directory are required")
 	}
-	for _, pair := range [][2]string{{c.Directory, c.StateDirectory}, {c.StateDirectory, c.Directory}, {c.Directory + "-repairs", c.StateDirectory}, {c.StateDirectory, c.Directory + "-repairs"}} {
+	for _, pair := range [][2]string{{c.Directory, c.StateDirectory}, {c.StateDirectory, c.Directory}, {c.Directory + "-repairs", c.StateDirectory}, {c.StateDirectory, c.Directory + "-repairs"}, {c.Directory + "-setup", c.StateDirectory}, {c.StateDirectory, c.Directory + "-setup"}} {
 		rel, err := filepath.Rel(pair[0], pair[1])
 		if err != nil {
 			return err
@@ -271,8 +283,14 @@ func (c Config) validate(allowDefaultBranch bool) error {
 	// A bot that can launch an agent must be able to prove its work before
 	// publishing it. An inventory-only configuration launches no agent, so it
 	// needs no verification command.
-	if !c.InventoryOnly() && len(c.Verify) == 0 && !c.AllowUnverified {
+	if !c.InventoryOnly() && len(c.Verify) == 0 && !c.AllowUnverified && c.Job == "" {
 		return errors.New("verify is required: a repair is published only when it passes, so name the command that proves it (or set allow_unverified for a repository with no meaningful check)")
+	}
+	if c.Job != "" && !filepath.IsAbs(c.Job) && !filepath.IsLocal(c.Job) {
+		return fmt.Errorf("job path must be local or absolute: %s", c.Job)
+	}
+	if err := toolchain.ValidateSteps(c.Setup); err != nil {
+		return err
 	}
 	for _, name := range c.InstructionFiles {
 		if !filepath.IsLocal(name) {

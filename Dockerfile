@@ -12,7 +12,9 @@ RUN CGO_ENABLED=0 go build -trimpath \
       -o /out/repo-bot ./cmd/repo-bot
 
 FROM alpine:3.22
-RUN apk add --no-cache ca-certificates git github-cli tzdata \
+# Toolchain recipes install compilers and SDKs at runtime; they need curl and a
+# C toolchain in the image.
+RUN apk add --no-cache ca-certificates git github-cli tzdata build-base curl \
  && adduser -D -u 65532 -h /data bot \
  && mkdir -p /data \
  && chown bot:bot /data

@@ -47,10 +47,13 @@ type Request struct {
 	Host            string     `json:"host"`
 	Agent           Agent      `json:"agent"`
 	Verify          []string   `json:"verify,omitempty"`
-	Issue           int        `json:"issue,omitempty"`
-	PR              int        `json:"pr,omitempty"`
-	BaseSHA         string     `json:"base_sha,omitempty"`
-	HeadSHA         string     `json:"head_sha,omitempty"`
+	// Job names the repository job definition to read after checkout: a
+	// relative path in the checked-out revision or an absolute mounted file.
+	Job     string `json:"job,omitempty"`
+	Issue   int    `json:"issue,omitempty"`
+	PR      int    `json:"pr,omitempty"`
+	BaseSHA string `json:"base_sha,omitempty"`
+	HeadSHA string `json:"head_sha,omitempty"`
 	// RemoteAgent is the URL of an agent endpoint the service serves for this
 	// run (unix:///path or http(s)://host/...). It replaces Agent.
 	RemoteAgent string `json:"remote_agent,omitempty"`

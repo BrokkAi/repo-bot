@@ -51,10 +51,26 @@ The checkout and state paths must remain under `/data`, because that is the only
 writable volume exposed to the container. The release duty is omitted, so only
 branch repair is enabled.
 
-Add the repository's build dependencies to the installed
-`~/.config/containers/systemd/Containerfile` before starting the service. The
-sample includes `make`, but a Go, Rust, Python, Node or other repository will
-usually need more packages. Install what its `verify` command needs.
+Commit a repository job file such as `.repo-bot.json` with the repository's
+`setup`, `verify` and `release`, and point the deployment config at it with
+`"job": ".repo-bot.json"`. The bot clones the repository, reads the job file at
+the observed head, and runs the setup steps in a clean worktree before repair or
+release:
+
+```json
+{
+  "setup": [{"uses": "rust", "with": {"version": "1.85.0"}}],
+  "verify": ["cargo", "test"],
+  "release": {"enabled": true, "workflows": ["release.yml"]}
+}
+```
+
+Custom tools are `run` steps; relative scripts come from the checkout, and a
+company can mount an absolute job file instead. Setup steps contribute PATH and
+environment variables to the agent and `verify`; secrets are only passed when a
+step declares them. The published image includes `curl` and a C toolchain; add
+any additional system packages the repository needs to the installed
+`~/.config/containers/systemd/Containerfile`.
 
 Pin the Codex mode to `agent` in the config. That is Codex's workspace-write
 sandbox with network access disabled by default and automatic review for unsafe

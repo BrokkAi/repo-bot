@@ -53,6 +53,39 @@ func (g checkout) open(ctx context.Context) error {
 	return err
 }
 
+// setupWorktree gives the job's setup steps a clean checkout at head without
+// disturbing the shared clone or a repair worktree. Untracked files from an
+// earlier setup are kept, so a custom step can leave a cache behind.
+func (g checkout) setupWorktree(ctx context.Context, revision string) (checkout, error) {
+	if !SHA(revision) {
+		return checkout{}, errors.New("invalid setup revision")
+	}
+	dir := filepath.Join(g.config.Directory+"-setup", "job")
+	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
+		if err := os.MkdirAll(filepath.Dir(dir), 0700); err != nil {
+			return checkout{}, err
+		}
+		if _, err := g.git(ctx, "worktree", "add", "--detach", "--", dir, revision); err != nil {
+			return checkout{}, err
+		}
+	} else if err != nil {
+		return checkout{}, err
+	}
+	w := g
+	w.config.Directory = dir
+	if _, err := w.git(ctx, "reset", "--hard", revision); err != nil {
+		return checkout{}, err
+	}
+	head, err := w.git(ctx, "rev-parse", "HEAD")
+	if err != nil {
+		return checkout{}, err
+	}
+	if head != revision {
+		return checkout{}, fmt.Errorf("setup worktree is at %s, not %s", head, revision)
+	}
+	return w, nil
+}
+
 // repairWorktree gives the agent a private checkout at the exact failing
 // revision, never the shared clone. A worktree left by an earlier attempt is
 // reset to that revision so one attempt never inherits another's edits.

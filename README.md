@@ -242,6 +242,8 @@ costs more.
 | `timeout`, `poll` | Per-attempt budget and observation interval. |
 | `max_repairs` | Agent attempts per failing revision (1–25). |
 | `verify` | Command that must pass before a repair is published. Required unless the configuration launches no agent. |
+| `job` | Path to the repository job definition. A relative path is read from the checked-out revision; an absolute path is read from a mounted file. |
+| `setup` | Deployment-level setup fallback used when no job file is named. |
 | `allow_unverified` | Publish a repair with no `verify`. Off by default; for repositories with no meaningful check. |
 | `dry_run` | Commit a repair locally without publishing it. |
 | `release` | The release duty; absent or disabled, no release is ever published (branch repairs still are). |
@@ -257,6 +259,58 @@ The `release` block:
 | `triage` | Let a read-only session decide whether an early release is warranted. |
 | `preflight` | Publishability command run before publishing. |
 | `workflows`, `assets` | What must exist for a release to count as verified. |
+
+### Repository job definition
+
+The deployment config says where the bot runs: repository, branch, data
+directories, agent and credentials. The repository job file says what the
+repository needs: setup steps, verification, instruction files and release
+cadence. Point `job` at it:
+
+```json
+"job": ".repo-bot.json"
+```
+
+A relative `job` is read from the checked-out revision, so changing a toolchain
+or setup script is a reviewed change in the repository. An absolute `job` is
+read from a mounted file for a company runner that keeps its job definition in
+the deployment.
+
+```json
+{
+  "setup": [
+    {"uses": "rust", "with": {"version": "1.85.0"}},
+    {"name": "acme-proto", "run": ["./scripts/install-acme-proto"]}
+  ],
+  "verify": ["cargo", "test"],
+  "release": {"enabled": true, "workflows": ["release.yml"]}
+}
+```
+
+`setup` is an ordered step list:
+
+- `uses` runs a packaged installer. `with.version` is chosen by the job, so two
+  projects can select different Rust releases. The packaged actions are `rust`
+  and `go`; `repo-bot toolchain list` shows them and their defaults.
+- `run` runs any command, in a clean checkout at the observed head. Relative
+  paths resolve in the checkout, so company-local installer scripts live with
+  the code. `env` declares the environment a step receives; values may reference
+  the bot's environment as `${NAME}`. Secrets are not inherited implicitly.
+
+The bot checks out first, reads the job file at the resolved head, runs setup in
+a clean worktree, then observes, repairs and releases. Setup runs once per
+distinct definition; changing a step or a local script reruns it. Canned
+installs live under `<state_directory>/tools/<action>/<version>` and are shared
+by later runs.
+
+Custom steps get `REPO_BOT_TOOLS_DIR` and two files for contributing to later
+steps and to the agent and `verify`: append directories to `$REPO_BOT_PATH` and
+`KEY=VALUE` pairs to `$REPO_BOT_ENV`. The bot and every child process then see
+the same PATH and environment.
+
+The image needs `curl` and a C toolchain for the packaged actions; the published
+image includes them. Add any other system packages the repository needs to the
+deployment image.
 
 Defaults: a one-hour attempt budget, an observation every fifteen minutes, ten
 repair attempts per revision, and the release duty off. The release engine keeps

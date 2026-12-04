@@ -53,6 +53,10 @@ func Run(ctx context.Context, cfg Config, request Request, agent Agent, log *slo
 		}
 		cfg.Branch = inventory.Branch
 		gh.config = cfg
+		if err := prepareJob(ctx, &cfg, inventory.Head, log); err != nil {
+			return Result{Inventory: &inventory, SkipInventory: true}, err
+		}
+		gh.config = cfg
 		report(Progress{Phase: "checking", Task: "Reading checks on " + cfg.Branch})
 		health, err := assess(ctx, cfg, gh, agent, inventory.Head, log)
 		if err != nil {
@@ -72,6 +76,10 @@ func Run(ctx context.Context, cfg Config, request Request, agent Agent, log *slo
 	// Resolve once per run before any state access or repair. Town leaves the
 	// branch empty when following the repository default, including on startup.
 	cfg.Branch = inventory.Branch
+	gh.config = cfg
+	if err := prepareJob(ctx, &cfg, inventory.Head, log); err != nil {
+		return Result{Inventory: &inventory}, err
+	}
 	gh.config = cfg
 	if SHA(request.SinceHead) && request.SinceHead != inventory.Head {
 		report(Progress{Phase: "inventorying", Task: "Naming changes since " + short(request.SinceHead)})

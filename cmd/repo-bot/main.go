@@ -18,18 +18,27 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sort"
 	"strings"
 	"syscall"
 
 	"github.com/BrokkAi/repo-bot/internal/botapi"
 	"github.com/BrokkAi/repo-bot/internal/botapi/botserver"
 	repobot "github.com/BrokkAi/repo-bot/internal/repobot"
+	"github.com/BrokkAi/repo-bot/internal/toolchain"
 )
 
 var version = "dev"
 
 func main() {
 	args := os.Args[1:]
+	if len(args) > 0 && args[0] == "toolchain" {
+		if err := toolchainCommand(args[1:], os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, filepath.Base(os.Args[0])+":", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(args) > 0 && args[0] == "watch" {
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		err := watch(ctx, args[1:], os.Stdout, os.Stderr)
@@ -160,4 +169,74 @@ func shellWords(line string) []string {
 		words = append(words, current.String())
 	}
 	return words
+}
+
+// toolchainCommand exposes the packaged installers for local debugging and for
+// setup steps that prefer an explicit command over a uses step.
+func toolchainCommand(args []string, stdout io.Writer) error {
+	if len(args) == 0 {
+		return errors.New("usage: repo-bot toolchain list | install NAME [VERSION]")
+	}
+	switch args[0] {
+	case "list":
+		for _, name := range toolchain.Names() {
+			fmt.Fprintf(stdout, "%s %s\n", name, toolchain.DefaultVersion(name))
+		}
+		return nil
+	case "install":
+		if len(args) < 2 || len(args) > 3 {
+			return errors.New("usage: repo-bot toolchain install NAME [VERSION]")
+		}
+		dir := os.Getenv("REPO_BOT_TOOLS_DIR")
+		if dir == "" {
+			return errors.New("REPO_BOT_TOOLS_DIR is required (run this from a job setup step)")
+		}
+		version := ""
+		if len(args) == 3 {
+			version = args[2]
+		}
+		paths, env, err := toolchain.Install(context.Background(), args[1], version, dir, nil)
+		if err != nil {
+			return err
+		}
+		if file := os.Getenv("REPO_BOT_PATH"); file != "" {
+			if err := appendLines(file, paths); err != nil {
+				return err
+			}
+		}
+		if file := os.Getenv("REPO_BOT_ENV"); file != "" {
+			keys := make([]string, 0, len(env))
+			for key := range env {
+				keys = append(keys, key)
+			}
+			sort.Strings(keys)
+			lines := make([]string, 0, len(keys))
+			for _, key := range keys {
+				lines = append(lines, key+"="+env[key])
+			}
+			if err := appendLines(file, lines); err != nil {
+				return err
+			}
+		}
+		for _, path := range paths {
+			fmt.Fprintln(stdout, path)
+		}
+		return nil
+	default:
+		return fmt.Errorf("unknown toolchain command %q", args[0])
+	}
+}
+
+func appendLines(path string, lines []string) error {
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return err
+	}
+	for _, line := range lines {
+		if _, err := fmt.Fprintln(file, line); err != nil {
+			file.Close()
+			return err
+		}
+	}
+	return file.Close()
 }

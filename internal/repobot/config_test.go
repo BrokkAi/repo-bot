@@ -2,8 +2,32 @@ package repobot
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/BrokkAi/repo-bot/internal/toolchain"
 )
+
+func TestValidateChecksJobSetup(t *testing.T) {
+	cfg := workspace(t)
+	cfg.Setup = []toolchain.Step{
+		{Uses: "rust", With: map[string]string{"version": "1.85.0"}},
+		{Run: []string{"sh", "-c", "true"}},
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("valid job setup should validate: %v", err)
+	}
+	cfg.Setup = []toolchain.Step{{}}
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "setup step 1") {
+		t.Fatalf("empty setup step error = %v", err)
+	}
+	cfg.Setup = nil
+	cfg.Verify = nil
+	cfg.Job = ".repo-bot.json"
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("a job file may supply verify: %v", err)
+	}
+}
 
 // Git reports an absolute path for a checkout, so a configuration built from
 // relative working directories must be made absolute before the two are

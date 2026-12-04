@@ -2,7 +2,7 @@
 #
 # The upstream image supplies repo-bot, git and gh. This layer adds the ACP
 # agent and the tools needed by the sample verify command.
-ARG REPO_BOT_IMAGE=ghcr.io/brokkai/repo-bot:v0.5.1
+ARG REPO_BOT_IMAGE=ghcr.io/brokkai/repo-bot:v0.7.0
 FROM ${REPO_BOT_IMAGE}
 
 ARG CODEX_ACP_VERSION=1.11.0
@@ -15,10 +15,11 @@ RUN apk add --no-cache bash make nodejs npm \
  && git config --system \
       credential.https://github.com.helper '!gh auth git-credential'
 
-# Add the compiler, runtime and package tools used by the repository's verify
-# command here. For example:
+# Language toolchains come from the `tools` field in repo-bot.json; the bot
+# installs those pinned recipes at startup. Add any other system packages the
+# repository's verify command needs here, for example:
 #
-# RUN apk add --no-cache go gcc musl-dev
+# RUN apk add --no-cache <package>
 
 ENV NO_BROWSER=1
 USER bot
