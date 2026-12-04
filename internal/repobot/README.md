@@ -40,7 +40,10 @@ Either way the bot checks the branch head again before publishing, so a repair
 built on a revision the branch has already left is reported as superseded and
 none of it is published. It also watches the remote while the agent and
 verification run and cancels an attempt as soon as the branch moves, so a fast
-branch does not keep an agent working on an old revision.
+branch does not keep an agent working on an old revision. It rechecks the checks
+on the base revision as well, and cancels if they turn green or a different
+failure appears; a CI re-run that fixes the branch is not verified or published
+as a repair.
 
 Attempts are budgeted per failure signature and the budget is spent *before* the
 agent starts, so a fast poll cannot start an agent on every tick, and a crash is

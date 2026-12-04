@@ -247,5 +247,5 @@ func repairFailedRelease(ctx context.Context, cfg Config, log *slog.Logger) (str
 	// A pull request cannot unblock a release retry. Release escalation uses
 	// the direct verified push path even when branch repairs use PRs.
 	cfg.RepairMode = ""
-	return repairAt(ctx, cfg, head, prompt, message, false, "release", log, nil)
+	return repairAt(ctx, cfg, head, prompt, message, false, "release", nil, log, nil)
 }

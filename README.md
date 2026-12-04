@@ -354,7 +354,7 @@ deployment image.
 
 ### Fast-moving branches
 
-Two rules keep a rapidly moving branch from wasting agent time:
+Three rules keep a rapidly moving branch from wasting agent time:
 
 - The repair budget belongs to the **failure**, not the revision. The signature
   is the sorted failing check names and conclusions; a new head with the same
@@ -365,6 +365,9 @@ Two rules keep a rapidly moving branch from wasting agent time:
   superseded, then checks again before publishing. A repair built on a stale
   base is reported as superseded rather than pushed or opened as a pull
   request.
+- While the agent works, the bot also rechecks the checks on its base revision.
+  If they turn green or report a different failure, the attempt is canceled
+  before verification or publication; a CI re-run on the same commit is enough.
 
 For a branch that moves faster than a repair can land, or that refuses direct
 pushes, set:

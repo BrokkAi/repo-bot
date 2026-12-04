@@ -88,7 +88,7 @@ func assess(ctx context.Context, cfg Config, verdict checkReader, agent Agent, h
 	if err := updateState(cfg, attempt(head, signature, attempts, "", "")); err != nil {
 		return nil, err
 	}
-	pushed, failure := repair(ctx, cfg, checks, head, signature, agent, log)
+	pushed, failure := repair(ctx, cfg, checks, head, signature, agent, log, repairGuardFor(verdict, signature))
 	if errors.Is(failure, errSuperseded) {
 		// The branch moved between the check read and the preflight. No agent
 		// ran, so this attempt is refunded; the next observation decides on the
@@ -98,6 +98,19 @@ func assess(ctx context.Context, cfg Config, verdict checkReader, agent Agent, h
 		}
 		health.Attempts = attempts - 1
 		health.Detail = "A newer branch head superseded this repair before the agent started."
+		return health, nil
+	}
+	if errors.Is(failure, errRepairObsolete) {
+		// The checks turned green or reported a different failure while the
+		// repair was running. The agent did run, so the attempt stays recorded,
+		// but nothing is verified or published.
+		health.Detail = strings.TrimPrefix(failure.Error(), errRepairObsolete.Error()+": ")
+		if health.Detail == failure.Error() || health.Detail == "" {
+			health.Detail = "The repair was abandoned because the branch no longer needs it."
+		}
+		if err := updateState(cfg, attempt(head, signature, attempts, "", health.Detail)); err != nil {
+			return nil, err
+		}
 		return health, nil
 	}
 	if errors.Is(failure, errSupersededDuring) {
@@ -161,23 +174,29 @@ func attempt(head, signature string, attempts int, pushed, failure string) func(
 // worktree and publishes the result only when the operator's verification
 // passes. It reports the published commit, or an empty name when the agent
 // changed nothing.
-func repair(ctx context.Context, cfg Config, checks Checks, head, signature string, agent Agent, log *slog.Logger) (string, error) {
+func repair(ctx context.Context, cfg Config, checks Checks, head, signature string, agent Agent, log *slog.Logger, guard repairGuard) (string, error) {
 	return repairAt(ctx, cfg, head, repairPrompt(cfg, cfg.Branch, head, checks.Failing, ""),
 		fmt.Sprintf("Repair failing checks on %s\n\nFailing at %s: %s.\n", cfg.Branch, short(head), strings.Join(names(checks.Failing), ", ")),
-		true, signature, log, agent)
+		true, signature, guard, log, agent)
 }
 
 var (
 	errSuperseded       = errors.New("the branch head moved before the repair started")
 	errSupersededDuring = errors.New("the branch head moved while the repair was running")
 	errSupersededLate   = errors.New("the branch head moved while the repair was being verified")
+	errRepairObsolete   = errors.New("the repair is no longer needed")
 )
+
+// repairGuard reports whether a repair is still needed for the revision it was
+// started on. It returns needed=false and a human-readable detail when the
+// failure is gone or has changed.
+type repairGuard func(context.Context, string) (needed bool, detail string, err error)
 
 // repairAt is the one repair path: a private worktree at revision, one agent
 // attempt kept honest by watching the branch head, the operator's verification,
 // then a fast-forward push or a pull request. prompt and message describe the
 // work, so a failing branch and a failing release share the same guarantees.
-func repairAt(ctx context.Context, cfg Config, revision, prompt, message string, checkLatest bool, repairKey string, log *slog.Logger, agent Agent) (string, error) {
+func repairAt(ctx context.Context, cfg Config, revision, prompt, message string, checkLatest bool, repairKey string, guard repairGuard, log *slog.Logger, agent Agent) (string, error) {
 	report := observe(ctx)
 	if cfg.Timeout > 0 {
 		var cancel context.CancelFunc
@@ -209,9 +228,14 @@ func repairAt(ctx context.Context, cfg Config, revision, prompt, message string,
 		stopHeadWatch = watchBranchHead(ctx, clone, cfg.Branch, revision, cancelRepair, repairHeadInterval(time.Duration(cfg.Poll)), log)
 	}
 	defer stopHeadWatch()
+	stopCheckWatch := func() {}
+	if guard != nil && SHA(revision) {
+		stopCheckWatch = watchRepairChecks(ctx, guard, revision, cancelRepair, repairHeadInterval(time.Duration(cfg.Poll)), log)
+	}
+	defer stopCheckWatch()
 	work, err := clone.repairWorktree(ctx, revision)
 	if err != nil {
-		if cause := repairSuperseded(ctx); cause != nil {
+		if cause := repairCanceled(ctx); cause != nil {
 			return "", cause
 		}
 		return "", err
@@ -221,26 +245,33 @@ func repairAt(ctx context.Context, cfg Config, revision, prompt, message string,
 	}
 	report(Progress{Phase: "repairing", Task: "Repairing " + short(revision)})
 	if _, err := agent.Execute(ctx, prompt+"\n\n"+instructions(cfg, work.config.Directory)); err != nil {
-		if cause := repairSuperseded(ctx); cause != nil {
+		if cause := repairCanceled(ctx); cause != nil {
 			return "", cause
 		}
 		return "", fmt.Errorf("repair agent: %w", err)
 	}
-	if cause := repairSuperseded(ctx); cause != nil {
+	if cause := repairCanceled(ctx); cause != nil {
 		return "", cause
+	}
+	stopCheckWatch()
+	if err := repairStillNeeded(ctx, guard, revision); err != nil {
+		return "", err
 	}
 	if len(cfg.Verify) > 0 {
 		report(Progress{Phase: "verifying", Task: strings.Join(cfg.Verify, " ")})
 		if out, err := osrun.Run(ctx, work.config.Directory, nil, cfg.Verify...); err != nil {
-			if cause := repairSuperseded(ctx); cause != nil {
+			if cause := repairCanceled(ctx); cause != nil {
 				return "", cause
 			}
 			return "", fmt.Errorf("repair failed verification: %w: %s", err, truncate(out, 2000))
 		}
 	}
+	if err := repairStillNeeded(ctx, guard, revision); err != nil {
+		return "", err
+	}
 	committed, err := work.commit(ctx, revision, message)
 	if err != nil {
-		if cause := repairSuperseded(ctx); cause != nil {
+		if cause := repairCanceled(ctx); cause != nil {
 			return "", cause
 		}
 		return "", err
@@ -248,7 +279,7 @@ func repairAt(ctx context.Context, cfg Config, revision, prompt, message string,
 	if committed == "" {
 		return "", nil
 	}
-	if cause := repairSuperseded(ctx); cause != nil {
+	if cause := repairCanceled(ctx); cause != nil {
 		return "", cause
 	}
 	if cfg.DryRun {
@@ -260,14 +291,14 @@ func repairAt(ctx context.Context, cfg Config, revision, prompt, message string,
 		// pull request would still point at the revision the branch has
 		// already left behind, so nobody should be asked to review it.
 		if _, err := work.git(ctx, "fetch", "--prune", "origin", "+refs/heads/"+cfg.Branch+":refs/remotes/origin/"+cfg.Branch); err != nil {
-			if cause := repairSuperseded(ctx); cause != nil {
+			if cause := repairCanceled(ctx); cause != nil {
 				return "", cause
 			}
 			return "", err
 		}
 		latest, err := work.branchHead(ctx)
 		if err != nil {
-			if cause := repairSuperseded(ctx); cause != nil {
+			if cause := repairCanceled(ctx); cause != nil {
 				return "", cause
 			}
 			return "", err
@@ -276,11 +307,18 @@ func repairAt(ctx context.Context, cfg Config, revision, prompt, message string,
 			return "", fmt.Errorf("%w: %s is now at %s", errSupersededLate, cfg.Branch, short(latest))
 		}
 	}
+	if err := repairStillNeeded(ctx, guard, revision); err != nil {
+		return "", err
+	}
+	// The bot's own push moves the branch. Stop the head watcher before
+	// publishing so it cannot mistake that push for outside movement and
+	// cancel a repair that is already landing.
+	stopHeadWatch()
 	if cfg.RepairMode == "pr" {
 		report(Progress{Phase: "publishing", Task: "Opening a repair pull request"})
 		url, err := work.publishPR(ctx, committed, repairKey, message)
 		if err != nil {
-			if cause := repairSuperseded(ctx); cause != nil {
+			if cause := repairCanceled(ctx); cause != nil {
 				return "", cause
 			}
 			return "", fmt.Errorf("publish repair pull request: %w", err)
@@ -289,7 +327,7 @@ func repairAt(ctx context.Context, cfg Config, revision, prompt, message string,
 	}
 	report(Progress{Phase: "publishing", Task: "Pushing " + short(committed) + " to " + cfg.Branch})
 	if err := work.publish(ctx, committed); err != nil {
-		if cause := repairSuperseded(ctx); cause != nil {
+		if cause := repairCanceled(ctx); cause != nil {
 			return "", cause
 		}
 		return "", fmt.Errorf("publish repair: %w", err)
@@ -297,9 +335,96 @@ func repairAt(ctx context.Context, cfg Config, revision, prompt, message string,
 	return committed, nil
 }
 
-// repairHeadInterval is how often an in-flight repair checks whether the branch
-// has moved. It follows a short poll interval, and caps a long one so a repair
-// cannot keep working on a stale base for the whole poll.
+// repairGuardFor builds the guard for a branch failure: the same failing checks
+// keep the repair alive, while green checks or a different failure make the
+// in-flight repair obsolete.
+func repairGuardFor(verdict checkReader, signature string) repairGuard {
+	return func(ctx context.Context, revision string) (bool, string, error) {
+		checks, err := verdict.checks(ctx, revision)
+		if err != nil {
+			return false, "", err
+		}
+		switch {
+		case checks.State == healthGreen:
+			return false, fmt.Sprintf("The checks on %s are now green; the repair was abandoned.", short(revision)), nil
+		case checks.State == healthRed && failureSignature(checks) != signature:
+			return false, fmt.Sprintf("The failing checks on %s changed; the repair was abandoned.", short(revision)), nil
+		default:
+			return true, "", nil
+		}
+	}
+}
+
+// watchRepairChecks cancels a repair when the checks on its base revision turn
+// green or report a different failure, even if the head has not moved. A
+// transient read failure is retried on the next tick; the explicit checks
+// before verification and publication remain the final guard.
+func watchRepairChecks(ctx context.Context, guard repairGuard, revision string, cancel context.CancelCauseFunc, interval time.Duration, log *slog.Logger) func() {
+	if guard == nil || interval <= 0 {
+		return func() {}
+	}
+	watchCtx, stopWatch := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-watchCtx.Done():
+				return
+			case <-ticker.C:
+				needed, detail, err := guard(watchCtx, revision)
+				if err != nil {
+					if log != nil && watchCtx.Err() == nil {
+						log.Debug("check branch failure during repair", "error", err)
+					}
+					continue
+				}
+				if !needed {
+					if watchCtx.Err() != nil {
+						// The head watcher or the caller already has a more
+						// specific cause; do not overwrite it.
+						return
+					}
+					cancel(fmt.Errorf("%w: %s", errRepairObsolete, detail))
+					return
+				}
+			}
+		}
+	}()
+	return func() {
+		stopWatch()
+		<-done
+	}
+}
+
+// repairStillNeeded asks the guard once more, so a check re-run that lands
+// between watcher ticks is not verified or published.
+func repairStillNeeded(ctx context.Context, guard repairGuard, revision string) error {
+	if guard == nil {
+		return nil
+	}
+	if cause := repairCanceled(ctx); cause != nil {
+		return cause
+	}
+	needed, detail, err := guard(ctx, revision)
+	if err != nil {
+		if cause := repairCanceled(ctx); cause != nil {
+			return cause
+		}
+		return err
+	}
+	if !needed {
+		return fmt.Errorf("%w: %s", errRepairObsolete, detail)
+	}
+	return nil
+}
+
+// repairHeadInterval is how often an in-flight repair rechecks its base: both
+// the branch-head watcher and the failure watcher use it. It follows a short
+// poll interval, and caps a long one so a repair cannot keep working on a stale
+// base for the whole poll.
 func repairHeadInterval(poll time.Duration) time.Duration {
 	if poll <= 0 || poll > time.Minute {
 		return time.Minute
@@ -346,11 +471,11 @@ func watchBranchHead(ctx context.Context, clone checkout, branch, revision strin
 	}
 }
 
-// repairSuperseded returns the movement cause when the branch watcher canceled
-// this repair, or nil for any other error or cancellation.
-func repairSuperseded(ctx context.Context) error {
+// repairCanceled returns the cause when one of the repair watchers stopped this
+// attempt, or nil for any other error or cancellation.
+func repairCanceled(ctx context.Context) error {
 	cause := context.Cause(ctx)
-	if errors.Is(cause, errSupersededDuring) {
+	if errors.Is(cause, errSupersededDuring) || errors.Is(cause, errRepairObsolete) {
 		return cause
 	}
 	return nil
