@@ -163,11 +163,14 @@ least 16 characters.
 
 ## Status dashboard
 
-`watch` can serve a small read-only dashboard. It is off unless asked for:
+`watch` serves a small read-only dashboard on loopback by default:
 
 ```sh
-repo-bot watch --config repo-bot.json --ui-address 127.0.0.1:8090
+repo-bot watch --config repo-bot.json
 ```
+
+It listens on `https://127.0.0.1:8090`. Pass `--ui-address` to bind somewhere
+else, or an empty value (`--ui-address=`) to turn it off.
 
 The dashboard speaks HTTPS. Without a configured certificate it generates a
 self-signed one at startup, so the browser warns until you accept it; the
@@ -175,11 +178,11 @@ certificate is fresh on every start, so the warning returns after a restart. To
 serve a trusted or long-lived certificate, pass a PEM certificate and key:
 
 ```sh
-repo-bot watch --config repo-bot.json --ui-address 127.0.0.1:8090 \
+repo-bot watch --config repo-bot.json \
   --ui-cert /etc/repo-bot/dashboard.crt --ui-key /etc/repo-bot/dashboard.key
 ```
 
-The two flags must be set together, and both need `--ui-address`.
+The two flags must be set together.
 
 It shows the covered branch, current head, health and failing checks, repair
 attempts, the release duty's state, and the last twenty observations. The page
@@ -188,10 +191,10 @@ server-sent event whenever the live phase or saved state changes; the browser
 reconnects on its own after the bot restarts. `/api/status` returns the same
 snapshot as plain JSON for scripts, and `/healthz` answers over the same HTTPS
 listener for a liveness probe. The dashboard never writes state and has no
-authentication, so bind it to loopback unless the network is trusted. An empty
-`--ui-address` keeps it off.
+authentication, which is why the default binds loopback.
 
-In a container, listen on all interfaces and publish only the host's loopback:
+In a container the default loopback listener is not reachable from outside;
+listen on all interfaces and publish only the host's loopback:
 
 ```ini
 Exec=watch --config /etc/repo-bot/repo-bot.json --ui-address=0.0.0.0:8090

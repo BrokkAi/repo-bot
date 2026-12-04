@@ -70,7 +70,7 @@ func watch(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	allowUnverified := fs.Bool("allow-unverified", false, "publish repairs without a verification command")
 	once := fs.Bool("once", false, "observe once and exit")
 	level := fs.String("log-level", "info", "least severe record to log: debug, info, warn or error")
-	uiAddress := fs.String("ui-address", "", "optional status dashboard HTTPS listen address, such as 127.0.0.1:8090; empty disables it")
+	uiAddress := fs.String("ui-address", "127.0.0.1:8090", "status dashboard HTTPS listen address; empty disables it")
 	uiCert := fs.String("ui-cert", "", "PEM certificate for the status dashboard (default: a generated self-signed certificate)")
 	uiKey := fs.String("ui-key", "", "PEM private key for --ui-cert")
 	showVersion := fs.Bool("version", false, "print the version and exit")

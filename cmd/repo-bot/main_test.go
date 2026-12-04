@@ -72,11 +72,22 @@ func TestWatchRejectsAHalfConfiguredCertificate(t *testing.T) {
 func TestWatchRejectsACertificateWithoutADashboard(t *testing.T) {
 	var out, errOut bytes.Buffer
 	err := watch(context.Background(), []string{
+		"--ui-address=",
 		"--ui-cert", "dashboard.crt",
 		"--ui-key", "dashboard.key",
 	}, &out, &errOut)
 	if err == nil || !strings.Contains(err.Error(), "--ui-address") {
 		t.Fatalf("certificate without an address: %v", err)
+	}
+}
+
+func TestWatchServesTheDashboardOnLoopbackByDefault(t *testing.T) {
+	var out, errOut bytes.Buffer
+	if err := watch(context.Background(), []string{"--help"}, &out, &errOut); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(errOut.String(), `default "127.0.0.1:8090"`) {
+		t.Fatalf("the dashboard does not default to loopback:\n%s", errOut.String())
 	}
 }
 
