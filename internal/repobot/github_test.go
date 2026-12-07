@@ -68,6 +68,7 @@ func repositoryAnswers() map[string]string {
 	return map[string]string{
 		"repos/acme/orchard":               `{"default_branch":"main"}`,
 		"repos/acme/orchard/branches/main": `{"commit":{"sha":"` + headSHA + `"}}`,
+		"query=*":                          `{"data":{"repository":{"object":{"history":{"nodes":[{"oid":"` + headSHA + `","committedDate":"2026-12-07T00:00:00Z","statusCheckRollup":{"state":"SUCCESS"}}],"pageInfo":{"hasNextPage":false,"endCursor":""}}}}}}`,
 		"*page=1":                          `[]`,
 		"*/issues\\?*":                     `[{"number":7,"title":"Broken build","body":"","html_url":"https://github.com/acme/orchard/issues/7","state":"open","locked":false,"updated_at":"2026-09-01T00:00:00Z"}]`,
 		"*/pulls\\?*":                      `[{"number":8,"title":"Fix it","html_url":"https://github.com/acme/orchard/pull/8","state":"open","head":{"ref":"fix","sha":"` + mergedSHA + `"},"base":{"ref":"main","sha":"` + headSHA + `"},"merged_at":null,"updated_at":"2026-09-02T00:00:00Z"}]`,

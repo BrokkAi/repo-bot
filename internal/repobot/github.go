@@ -39,6 +39,74 @@ func (g githubClient) api(ctx context.Context, method, path string, out any) err
 
 func (g githubClient) path(suffix string) string { return "repos/" + g.config.GitHubRepo() + suffix }
 
+// graphql runs one query through the same gh credential the REST calls use.
+func (g githubClient) graphql(ctx context.Context, query string, out any) error {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	args := []string{"gh", "api", "--hostname", g.config.GitHub.Host, "graphql", "-f", "query=" + query}
+	text, err := osrun.Run(ctx, "", nil, args...)
+	if err != nil {
+		return err
+	}
+	if out == nil {
+		return nil
+	}
+	return json.Unmarshal([]byte(text), out)
+}
+
+// historyNode is one commit of the covered branch with its combined check
+// verdict. statusCheckRollup is the latest result per check, so a re-run that
+// succeeded after an earlier failure reads as SUCCESS.
+type historyNode struct {
+	OID         string       `json:"oid"`
+	CommittedAt string       `json:"committedDate"`
+	Rollup      *checkRollup `json:"statusCheckRollup"`
+}
+
+// checkRollup is the combined verdict GitHub reports for one commit.
+type checkRollup struct {
+	State string `json:"state"`
+}
+
+// branchHistory reads one page of the branch's first-parent history, newest
+// first, with each commit's check verdict in the same request.
+func (g githubClient) branchHistory(ctx context.Context, branch, after string) ([]historyNode, string, bool, error) {
+	owner, repo, ok := strings.Cut(g.config.GitHubRepo(), "/")
+	if !ok || owner == "" || repo == "" {
+		return nil, "", false, errors.New("github.repo must name owner/repository")
+	}
+	afterClause := ""
+	if after != "" {
+		for _, r := range after {
+			if !strings.ContainsRune("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+/=", r) {
+				return nil, "", false, errors.New("invalid history cursor")
+			}
+		}
+		afterClause = fmt.Sprintf(", after: %q", after)
+	}
+	query := fmt.Sprintf(`query { repository(owner: %q, name: %q) { object(expression: %q) { ... on Commit { history(first: 100%s) { nodes { oid committedDate statusCheckRollup { state } } pageInfo { hasNextPage endCursor } } } } } }`, owner, repo, branch, afterClause)
+	var result struct {
+		Data struct {
+			Repository struct {
+				Object struct {
+					History struct {
+						Nodes    []historyNode `json:"nodes"`
+						PageInfo struct {
+							HasNextPage bool   `json:"hasNextPage"`
+							EndCursor   string `json:"endCursor"`
+						} `json:"pageInfo"`
+					} `json:"history"`
+				} `json:"object"`
+			} `json:"repository"`
+		} `json:"data"`
+	}
+	if err := g.graphql(ctx, query, &result); err != nil {
+		return nil, "", false, err
+	}
+	history := result.Data.Repository.Object.History
+	return history.Nodes, history.PageInfo.EndCursor, history.PageInfo.HasNextPage, nil
+}
+
 // readDefaultBranch records the repository's default branch and the branch this
 // client covers. An explicitly configured branch wins; an empty one follows
 // GitHub's default and must be usable.

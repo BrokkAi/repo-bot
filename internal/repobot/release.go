@@ -3,10 +3,11 @@ package repobot
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/BrokkAi/repo-bot/internal/botapi"
 	"github.com/BrokkAi/repo-bot/internal/releasebot"
@@ -133,13 +134,14 @@ func shipRelease(ctx context.Context, cfg Config, log *slog.Logger, target strin
 	return shipReleased(ctx, cfg, log, releaseDuty{target: target})
 }
 
-// releaseTargetWindow bounds how far back the duty looks for a green commit.
-const releaseTargetWindow = 50
+// releaseHistoryPages bounds how much of the branch history a target search
+// reads. Each page is 100 commits; a search stops at the last release anyway.
+const releaseHistoryPages = 30
 
-// releaseTarget is the newest commit the branch has not released whose checks
-// are green. That is what a release freezes, so a fast-moving branch releases
-// its last proved commit instead of waiting for the tip to stand still.
-func releaseTarget(ctx context.Context, cfg Config, reader checkReader, head string, health *BranchHealth) (string, error) {
+// releaseTarget is the newest unreleased commit whose checks are green. That
+// is what a release freezes, so a fast-moving or briefly failing branch does
+// not wait for the tip: it releases the last commit it actually proved.
+func releaseTarget(ctx context.Context, cfg Config, gh githubClient, head string, health *BranchHealth) (string, error) {
 	if health != nil && (health.State == healthGreen || health.State == healthUnreported) {
 		return head, nil
 	}
@@ -149,54 +151,55 @@ func releaseTarget(ctx context.Context, cfg Config, reader checkReader, head str
 			released = state.Released
 		}
 	}
-	commits, err := recentCommits(ctx, cfg, head, released, releaseTargetWindow)
-	if err != nil {
-		return "", err
-	}
-	// The head's verdict is already known to be pending or failing.
-	if health != nil && len(commits) > 0 && commits[0] == health.Head {
-		commits = commits[1:]
-	}
-	return firstGreen(ctx, commits, reader)
-}
-
-// firstGreen returns the first revision whose check verdict is green.
-func firstGreen(ctx context.Context, revisions []string, reader checkReader) (string, error) {
-	for _, revision := range revisions {
-		checks, err := reader.checks(ctx, revision)
+	releasedAt := commitTime(ctx, cfg, released)
+	cursor := ""
+	for page := 0; page < releaseHistoryPages; page++ {
+		nodes, next, more, err := gh.branchHistory(ctx, cfg.Branch, cursor)
 		if err != nil {
-			return "", fmt.Errorf("read checks on %s: %w", short(revision), err)
+			return "", err
 		}
-		if checks.State == healthGreen {
-			return revision, nil
+		if commit, done := firstGreen(nodes, releasedAt); done {
+			return commit, nil
 		}
+		if !more {
+			break
+		}
+		cursor = next
 	}
 	return "", nil
 }
 
-// recentCommits lists the branch's first-parent history back to the last
-// released commit, newest first.
-func recentCommits(ctx context.Context, cfg Config, head, released string, limit int) ([]string, error) {
-	args := []string{"rev-list", "--first-parent", fmt.Sprintf("--max-count=%d", limit), head}
-	if released != "" {
-		args = append(args, "^"+released)
-	}
-	out, err := (checkout{config: cfg}).git(ctx, args...)
-	if err != nil && released != "" {
-		// A released commit from another line must not fail the observation;
-		// fall back to the plain window.
-		out, err = (checkout{config: cfg}).git(ctx, args[:len(args)-1]...)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("list commits since the last release: %w", err)
-	}
-	var commits []string
-	for _, line := range strings.Split(out, "\n") {
-		if line = strings.TrimSpace(line); SHA(line) {
-			commits = append(commits, line)
+// firstGreen reports the first commit whose rollup is SUCCESS and whether the
+// scan is done: found, or already past the last released commit.
+func firstGreen(nodes []historyNode, releasedAt time.Time) (string, bool) {
+	for _, node := range nodes {
+		if !releasedAt.IsZero() {
+			if at, err := time.Parse(time.RFC3339, node.CommittedAt); err == nil && at.Before(releasedAt) {
+				return "", true
+			}
+		}
+		if node.Rollup != nil && node.Rollup.State == "SUCCESS" {
+			return node.OID, true
 		}
 	}
-	return commits, nil
+	return "", false
+}
+
+// commitTime is the commit's committer time, which stops the search at the
+// revision the last release covered.
+func commitTime(ctx context.Context, cfg Config, rev string) time.Time {
+	if rev == "" {
+		return time.Time{}
+	}
+	out, err := (checkout{config: cfg}).git(ctx, "show", "-s", "--format=%ct", rev)
+	if err != nil {
+		return time.Time{}
+	}
+	seconds, err := strconv.ParseInt(strings.TrimSpace(out), 10, 64)
+	if err != nil {
+		return time.Time{}
+	}
+	return time.Unix(seconds, 0).UTC()
 }
 
 // pendingRelease reports whether a release job already exists. Such a job keeps
