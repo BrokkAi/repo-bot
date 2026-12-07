@@ -11,6 +11,7 @@ import (
 
 	"github.com/BrokkAi/repo-bot/internal/botapi"
 	"github.com/BrokkAi/repo-bot/internal/releasebot"
+	"github.com/BrokkAi/repo-bot/internal/workspace"
 )
 
 // defaultEscalations is how many repair-and-retry rounds a failed release gets
@@ -34,8 +35,9 @@ func releaseConfig(cfg Config) (releasebot.Config, bool) {
 	rc.Branch = cfg.Branch
 	// The engine keeps a working copy of its own. Sharing this bot's checkout
 	// would put its work branch and the repair worktrees in one repository, and
-	// the two would fight over the same HEAD.
-	rc.Directory = cfg.Directory + "-release"
+	// the two would fight over the same HEAD. Like every other job, it lives
+	// under the workspace root rather than beside the managed checkout.
+	rc.Directory = filepath.Join(workspaceRoot(cfg), "release")
 	rc.StateDirectory = filepath.Join(cfg.StateDirectory, "release")
 	rc.Agent = cfg.Agent
 	rc.Verify = cfg.Verify
@@ -362,5 +364,5 @@ func repairFailedRelease(ctx context.Context, cfg Config, log *slog.Logger) (str
 	// A pull request cannot unblock a release retry. Release escalation uses
 	// the direct verified push path even when branch repairs use PRs.
 	cfg.RepairMode = ""
-	return repairAt(ctx, cfg, head, prompt, message, false, "release", nil, log, nil)
+	return repairAt(ctx, cfg, head, prompt, message, false, "release", workspace.ReleaseRepair, nil, log, nil)
 }

@@ -178,7 +178,14 @@ func (e *engine) cycle(ctx context.Context, force bool) error {
 	e.deferred = ""
 	e.report(s, "fetching", "Checking repository for changes")
 	e.log.Info("Checking repository for changes")
-	if err := e.git.open(ctx); err != nil {
+	if e.starting {
+		// A job checkout survives neither a crash nor a restart: recreate it
+		// from the fetched branch. The pending job and its pushed work branch
+		// are the durable record.
+		if err := e.git.recreate(ctx); err != nil {
+			return err
+		}
+	} else if err := e.git.open(ctx); err != nil {
 		return err
 	}
 	if s == nil {

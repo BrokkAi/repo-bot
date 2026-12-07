@@ -12,7 +12,7 @@ import (
 )
 
 func TestStatusSnapshotReadsTheLatestObservation(t *testing.T) {
-	cfg := workspace(t)
+	cfg := testWorkspace(t)
 	cfg.Release = nil
 	observed := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
 	if err := writeState(cfg, &State{
@@ -53,7 +53,7 @@ func TestStatusSnapshotReadsTheLatestObservation(t *testing.T) {
 }
 
 func TestStatusSnapshotReadsReleaseState(t *testing.T) {
-	cfg := workspace(t)
+	cfg := testWorkspace(t)
 	cfg.Release = &ReleaseConfig{Enabled: true}
 	rc, ok := releaseConfig(cfg)
 	if !ok {
@@ -92,7 +92,7 @@ func TestStatusSnapshotReadsReleaseState(t *testing.T) {
 }
 
 func TestStatusSnapshotReportsAPendingRelease(t *testing.T) {
-	cfg := workspace(t)
+	cfg := testWorkspace(t)
 	cfg.Release = &ReleaseConfig{Enabled: true, Attempts: 4}
 	rc, _ := releaseConfig(cfg)
 	if err := os.MkdirAll(rc.StateDirectory, 0o700); err != nil {
@@ -166,7 +166,7 @@ func TestStatusSnapshotReportsAPendingRelease(t *testing.T) {
 }
 
 func TestStatusSnapshotDoesNotReportAnAttemptAsTheBranchHead(t *testing.T) {
-	cfg := workspace(t)
+	cfg := testWorkspace(t)
 	cfg.Release = nil
 	observed := time.Now().Add(-time.Minute).UTC()
 	if err := writeState(cfg, &State{
@@ -192,7 +192,7 @@ func TestStatusSnapshotDoesNotReportAnAttemptAsTheBranchHead(t *testing.T) {
 func TestStatusSnapshotIncludesLiveProgress(t *testing.T) {
 	setLiveStatus(Progress{Phase: "repairing", Task: "Repairing deadbeef", Commit: "deadbeef"})
 	defer clearLiveStatus()
-	status, err := StatusSnapshot(context.Background(), workspace(t))
+	status, err := StatusSnapshot(context.Background(), testWorkspace(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -234,7 +234,7 @@ func TestStatusChangedSignalsLiveProgress(t *testing.T) {
 }
 
 func TestStatusChangedSignalsSavedState(t *testing.T) {
-	cfg := workspace(t)
+	cfg := testWorkspace(t)
 	changes, stop := StatusChanged()
 	defer stop()
 	if err := updateState(cfg, func(state *State) { state.Head = strings.Repeat("a", 40) }); err != nil {
@@ -270,7 +270,7 @@ func statusRepo(t *testing.T, job string) (Config, string) {
 	}
 	git("add", ".repo-bot.json")
 	git("commit", "-m", "job")
-	cfg := workspace(t)
+	cfg := testWorkspace(t)
 	cfg.Directory = dir
 	return cfg, git("rev-parse", "HEAD")
 }
@@ -307,7 +307,7 @@ func TestReadStatusJobReadsAbsoluteFilesAgain(t *testing.T) {
 	if err := os.WriteFile(path, []byte(`{"verify":["one"]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cfg := workspace(t)
+	cfg := testWorkspace(t)
 	if _, err := readStatusJob(context.Background(), cfg, "", path); err != nil {
 		t.Fatal(err)
 	}

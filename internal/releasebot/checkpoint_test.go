@@ -130,10 +130,16 @@ func TestChangedInputsInvalidateCheckpoints(t *testing.T) {
 				s.Job.BuildChecks = nil
 				s.Job.ValidatedAt = time.Time{}
 			}
+			if change == "dirty tree" {
+				// A dirty tree is a live-process condition now: a restart recreates
+				// the checkout and the edit is gone. Keep this case in-process and
+				// clear the retry timer so the next cycle runs immediately.
+				s.Job.RetryAt = time.Time{}
+			}
 			if err := writeState(f.engine.config, s); err != nil {
 				t.Fatal(err)
 			}
-			f.engine.starting = true
+			f.engine.starting = change != "dirty tree"
 			if f.engine.cycle(context.Background(), false) == nil {
 				t.Fatal("fixture should fail")
 			}

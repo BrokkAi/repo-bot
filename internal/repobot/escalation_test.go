@@ -14,7 +14,7 @@ import (
 // to do: the tests drive the duty through its seams, not through Git.
 func releaseWorkspace(t *testing.T) Config {
 	t.Helper()
-	cfg := workspace(t)
+	cfg := testWorkspace(t)
 	cfg.GitHub.Repo = ""
 	cfg.Release = &ReleaseConfig{Enabled: true}
 	return cfg
@@ -178,7 +178,7 @@ func TestEscalationSkipsRepairWhenTheContextIsDone(t *testing.T) {
 }
 
 func TestReleaseRepairPromptCarriesTheFailureAndTheRules(t *testing.T) {
-	cfg := workspace(t)
+	cfg := testWorkspace(t)
 	prompt := releaseRepairPrompt(cfg, "main", strings.Repeat("e", 40), "the publisher could not authenticate")
 	for _, want := range []string{
 		"the publisher could not authenticate",
@@ -193,7 +193,7 @@ func TestReleaseRepairPromptCarriesTheFailureAndTheRules(t *testing.T) {
 }
 
 func TestReleaseRepairPromptBoundsALongFailure(t *testing.T) {
-	cfg := workspace(t)
+	cfg := testWorkspace(t)
 	prompt := releaseRepairPrompt(cfg, "main", strings.Repeat("f", 40), strings.Repeat("x", 20000))
 	if len(prompt) > 12000 {
 		t.Fatalf("prompt is %d bytes, which is too large to hand an agent", len(prompt))

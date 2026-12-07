@@ -77,7 +77,7 @@ func repositoryAnswers() map[string]string {
 }
 
 func inventoryConfig(t *testing.T) Config {
-	cfg := workspace(t)
+	cfg := testWorkspace(t)
 	cfg.Branch = "main"
 	return cfg
 }

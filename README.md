@@ -133,6 +133,7 @@ duty, a specific agent, instruction files, or a tight cadence.
   "branch": "main",
   "directory": "var/checkout",
   "state_directory": "var/state",
+  "workspace_directory": "var/workspaces",
   "github": {"host": "github.com", "repo": "acme/api"},
   "agent": {"command": ["codex-acp"]},
   "verify": ["make", "check"],
@@ -301,7 +302,8 @@ costs more.
 | Field | Meaning |
 | --- | --- |
 | `remote`, `branch` | The repository to work on, and the branch it covers. |
-| `directory`, `state_directory` | Private checkout and durable state. |
+| `directory`, `state_directory` | Managed Git repository and durable state. |
+| `workspace_directory` | Private checkouts for jobs. Defaults to `<state_directory>/workspaces`; the managed repository is never an agent workspace. |
 | `instruction_files` | Repository files handed to the agent, such as `AGENTS.md`. |
 | `agent` | ACP command, environment, model and effort. |
 | `github.host`, `github.repo` | Enterprise host, or the repository's `owner/name`. |
@@ -412,9 +414,15 @@ repairs still use the direct push path, because a pull request cannot unblock a
 release retry.
 
 Defaults: a one-hour attempt budget, an observation every fifteen minutes, ten
-repair attempts per failure signature, and the release duty off. The release
-engine keeps a checkout and a state directory of its own, so its work branch
-never fights the repair worktrees over `HEAD`.
+repair attempts per failure signature, and the release duty off.
+
+Every duty runs in its own checkout under `workspace_directory`: a health repair
+gets a fresh one per attempt, a release escalation gets its own, setup has a
+reused cache, and the release engine has a dedicated one. The `directory` is the
+managed Git repository those checkouts borrow objects from; it is never an
+agent's working directory, so one job's unfinished edits cannot wedge another.
+The release engine keeps a state directory of its own as well, so its work
+branch never fights the repair checkouts over `HEAD`.
 
 See [`internal/repobot/repo-bot.example.json`](internal/repobot/repo-bot.example.json)
 for a complete file.

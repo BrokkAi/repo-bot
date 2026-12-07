@@ -7,3 +7,4 @@ var/
 .mj/
 *.log
 .watch-demo.json
+.cache/

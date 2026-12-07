@@ -98,7 +98,7 @@ func TestQuickConfigToleratesADotGitSuffix(t *testing.T) {
 }
 
 func TestAPublishingConfigurationMustNameItsVerification(t *testing.T) {
-	cfg := workspace(t)
+	cfg := testWorkspace(t)
 	cfg.Verify = nil
 	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "verify is required") {
 		t.Fatalf("publishing without verification must be refused: %v", err)
@@ -110,7 +110,7 @@ func TestAPublishingConfigurationMustNameItsVerification(t *testing.T) {
 		t.Fatalf("an inventory-only configuration must be valid: %v", err)
 	}
 	// The escape hatch exists for a repository with no meaningful check.
-	cfg = workspace(t)
+	cfg = testWorkspace(t)
 	cfg.Verify = nil
 	cfg.AllowUnverified = true
 	if err := cfg.Validate(); err != nil {

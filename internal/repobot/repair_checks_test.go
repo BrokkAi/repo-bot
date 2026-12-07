@@ -8,6 +8,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/BrokkAi/repo-bot/internal/workspace"
 )
 
 type checkReaderFunc func(context.Context, string) (Checks, error)
@@ -21,7 +23,7 @@ func failingBuild() Checks {
 }
 
 func TestChecksTurningGreenCancelsAnInFlightRepair(t *testing.T) {
-	cfg := workspace(t)
+	cfg := testWorkspace(t)
 	origin, head := originRepository(t)
 	cfg.Remote = origin
 	cfg.Branch = "main"
@@ -87,7 +89,7 @@ func TestChecksTurningGreenCancelsAnInFlightRepair(t *testing.T) {
 }
 
 func TestChangedFailureCancelsAnInFlightRepair(t *testing.T) {
-	cfg := workspace(t)
+	cfg := testWorkspace(t)
 	origin, head := originRepository(t)
 	cfg.Remote = origin
 	cfg.Branch = "main"
@@ -151,7 +153,7 @@ func TestChangedFailureCancelsAnInFlightRepair(t *testing.T) {
 }
 
 func TestPendingChecksDoNotCancelARepair(t *testing.T) {
-	cfg := workspace(t)
+	cfg := testWorkspace(t)
 	origin, head := originRepository(t)
 	cfg.Remote = origin
 	cfg.Branch = "main"
@@ -175,7 +177,7 @@ func TestPendingChecksDoNotCancelARepair(t *testing.T) {
 		mu.Unlock()
 		// Let the checks watcher read the pending state more than once.
 		time.Sleep(50 * time.Millisecond)
-		return "", os.WriteFile(filepath.Join(cfg.Directory+"-repairs", "branch", "fixed.txt"), []byte("fixed\n"), 0o600)
+		return "", os.WriteFile(filepath.Join(jobWorkspace(t, cfg, workspace.Health), "fixed.txt"), []byte("fixed\n"), 0o600)
 	})
 
 	health, err := assess(context.Background(), cfg, verdict, agent, head, nil)

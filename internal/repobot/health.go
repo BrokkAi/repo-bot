@@ -2,6 +2,7 @@ package repobot
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/repo-bot/internal/osrun"
+	"github.com/BrokkAi/repo-bot/internal/workspace"
 )
 
 // checkReader is the branch verdict this duty works from. The GitHub client
@@ -177,7 +179,7 @@ func attempt(head, signature string, attempts int, pushed, failure string) func(
 func repair(ctx context.Context, cfg Config, checks Checks, head, signature string, agent Agent, log *slog.Logger, guard repairGuard) (string, error) {
 	return repairAt(ctx, cfg, head, repairPrompt(cfg, cfg.Branch, head, checks.Failing, ""),
 		fmt.Sprintf("Repair failing checks on %s\n\nFailing at %s: %s.\n", cfg.Branch, short(head), strings.Join(names(checks.Failing), ", ")),
-		true, signature, guard, log, agent)
+		true, signature, workspace.Health, guard, log, agent)
 }
 
 var (
@@ -192,11 +194,14 @@ var (
 // failure is gone or has changed.
 type repairGuard func(context.Context, string) (needed bool, detail string, err error)
 
-// repairAt is the one repair path: a private worktree at revision, one agent
+// repairAt is the one repair path: a private workspace at revision, one agent
 // attempt kept honest by watching the branch head, the operator's verification,
 // then a fast-forward push or a pull request. prompt and message describe the
 // work, so a failing branch and a failing release share the same guarantees.
-func repairAt(ctx context.Context, cfg Config, revision, prompt, message string, checkLatest bool, repairKey string, guard repairGuard, log *slog.Logger, agent Agent) (string, error) {
+// kind names the workspace family; branch health and release escalation use
+// different families so the two duties can repair at the same time without
+// sharing a checkout.
+func repairAt(ctx context.Context, cfg Config, revision, prompt, message string, checkLatest bool, repairKey string, kind workspace.Kind, guard repairGuard, log *slog.Logger, agent Agent) (string, error) {
 	report := observe(ctx)
 	if cfg.Timeout > 0 {
 		var cancel context.CancelFunc
@@ -233,13 +238,25 @@ func repairAt(ctx context.Context, cfg Config, revision, prompt, message string,
 		stopCheckWatch = watchRepairChecks(ctx, guard, revision, cancelRepair, repairHeadInterval(time.Duration(cfg.Poll)), log)
 	}
 	defer stopCheckWatch()
-	work, err := clone.repairWorktree(ctx, revision)
+	workspaces := workspaceManager(cfg)
+	lease, err := workspaces.Acquire(ctx, kind, strings.ToLower(rand.Text()), revision, workspace.Options{})
 	if err != nil {
 		if cause := repairCanceled(ctx); cause != nil {
 			return "", cause
 		}
 		return "", err
 	}
+	defer func() {
+		// Dropping is cleanup, not repair work: let it finish even when the
+		// attempt was canceled, but not forever.
+		dropCtx, dropCancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer dropCancel()
+		if err := workspaces.Drop(dropCtx, lease); err != nil && log != nil {
+			log.Warn("Could not remove repair workspace", "workspace", lease.Dir, "error", err)
+		}
+	}()
+	work := clone
+	work.config.Directory = lease.Dir
 	if agent == nil {
 		agent = agentProcess{config: work.config, log: log}
 	}

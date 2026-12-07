@@ -12,7 +12,7 @@ import (
 )
 
 func TestReleaseDutyIsOffUnlessEnabled(t *testing.T) {
-	cfg := workspace(t)
+	cfg := testWorkspace(t)
 	if _, ok := releaseConfig(cfg); ok {
 		t.Fatal("a configuration without a release block must not publish anything")
 	}
@@ -27,7 +27,7 @@ func TestReleaseDutyIsOffUnlessEnabled(t *testing.T) {
 }
 
 func TestReleaseDutyKeepsItsOwnCheckoutAndState(t *testing.T) {
-	cfg := workspace(t)
+	cfg := testWorkspace(t)
 	cfg.Release = &ReleaseConfig{Enabled: true, Daily: Duration(0)}
 	release, ok := releaseConfig(cfg)
 	if !ok {
@@ -35,6 +35,12 @@ func TestReleaseDutyKeepsItsOwnCheckoutAndState(t *testing.T) {
 	}
 	if release.Directory == cfg.Directory {
 		t.Fatalf("release duty shares the repair checkout %q", cfg.Directory)
+	}
+	if want := filepath.Join(workspaceRoot(cfg), "release"); release.Directory != want {
+		t.Fatalf("release workspace = %q, want %q", release.Directory, want)
+	}
+	if release.Directory == cfg.Directory+"-release" {
+		t.Fatalf("release duty still derives its workspace from the checkout: %q", release.Directory)
 	}
 	if release.StateDirectory == cfg.StateDirectory {
 		t.Fatalf("release duty shares the repair state directory %q", cfg.StateDirectory)
@@ -52,7 +58,7 @@ func TestReleaseDutyKeepsItsOwnCheckoutAndState(t *testing.T) {
 
 func TestReleaseDutyReportsNoPublicationWhenNothingIsUnreleased(t *testing.T) {
 	origin, head := originRepository(t)
-	cfg := workspace(t)
+	cfg := testWorkspace(t)
 	cfg.Remote = origin
 	cfg.Branch = "main"
 	// No GitHub repository: bootstrap has nothing to ask, so the released
@@ -89,7 +95,7 @@ func TestReleaseDutyReportsNoPublicationWhenNothingIsUnreleased(t *testing.T) {
 
 func TestShipReleaseIsInertWhenDisabled(t *testing.T) {
 	origin, head := originRepository(t)
-	cfg := workspace(t)
+	cfg := testWorkspace(t)
 	cfg.Remote = origin
 	cfg.Branch = "main"
 	cfg.GitHub.Repo = ""
@@ -113,7 +119,7 @@ func TestShipReleaseIsInertWhenDisabled(t *testing.T) {
 func TestReleaseProgressReachesTheLiveStatus(t *testing.T) {
 	origin, base := originRepository(t)
 	commitTo(t, origin, "next release")
-	cfg := workspace(t)
+	cfg := testWorkspace(t)
 	cfg.Remote = origin
 	cfg.Branch = "main"
 	cfg.GitHub.Repo = ""
