@@ -191,3 +191,28 @@ func TestPendingChecksDoNotCancelARepair(t *testing.T) {
 		t.Fatalf("branch is at %s, expected the repair %s", published, health.Pushed)
 	}
 }
+
+// TestPRModeGuardIgnoresAChangedFailureButStopsOnGreen is the narrower policy
+// for pull-request repairs: a flaky or different check set on the old revision
+// does not throw away the attempt, but a green revision does.
+func TestPRModeGuardIgnoresAChangedFailureButStopsOnGreen(t *testing.T) {
+	red := &verdict{result: failingBuild()}
+	guard := repairGuardFor(red, failureSignature(failingBuild()), false)
+	needed, _, err := guard(context.Background(), failingHead)
+	if err != nil || !needed {
+		t.Fatalf("the same failure must keep a PR repair alive: %v %v", needed, err)
+	}
+	red.result = Checks{State: healthRed, Failing: []Check{{Name: "lint", Conclusion: "failure"}}}
+	needed, _, err = guard(context.Background(), failingHead)
+	if err != nil || !needed {
+		t.Fatalf("a changed failure abandoned a PR repair: %v %v", needed, err)
+	}
+	red.result = Checks{State: healthGreen}
+	needed, detail, err := guard(context.Background(), failingHead)
+	if err != nil || needed {
+		t.Fatalf("a green revision did not make the repair obsolete: %v %v", needed, err)
+	}
+	if !strings.Contains(detail, "now green") {
+		t.Fatalf("green detail = %q", detail)
+	}
+}

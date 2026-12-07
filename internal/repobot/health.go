@@ -90,7 +90,7 @@ func assess(ctx context.Context, cfg Config, verdict checkReader, agent Agent, h
 	if err := updateState(cfg, attempt(head, signature, attempts, "", "")); err != nil {
 		return nil, err
 	}
-	pushed, failure := repair(ctx, cfg, checks, head, signature, agent, log, repairGuardFor(verdict, signature))
+	pushed, failure := repair(ctx, cfg, checks, head, signature, agent, log, repairGuardFor(verdict, signature, cfg.RepairMode != "pr"))
 	if errors.Is(failure, errSuperseded) {
 		// The branch moved between the check read and the preflight. No agent
 		// ran, so this attempt is refunded; the next observation decides on the
@@ -177,9 +177,13 @@ func attempt(head, signature string, attempts int, pushed, failure string) func(
 // passes. It reports the published commit, or an empty name when the agent
 // changed nothing.
 func repair(ctx context.Context, cfg Config, checks Checks, head, signature string, agent Agent, log *slog.Logger, guard repairGuard) (string, error) {
+	// A direct push must stand on the exact failing revision. A pull request
+	// names the revision it fixes and is updated by the next attempt for the
+	// same failure, so unrelated commits on the base must not cancel it.
+	checkLatest := cfg.RepairMode != "pr"
 	return repairAt(ctx, cfg, head, repairPrompt(cfg, cfg.Branch, head, checks.Failing, ""),
 		fmt.Sprintf("Repair failing checks on %s\n\nFailing at %s: %s.\n", cfg.Branch, short(head), strings.Join(names(checks.Failing), ", ")),
-		true, signature, workspace.Health, guard, log, agent)
+		checkLatest, signature, workspace.Health, guard, log, agent)
 }
 
 var (
@@ -208,9 +212,10 @@ func repairAt(ctx context.Context, cfg Config, revision, prompt, message string,
 		ctx, cancel = context.WithTimeout(ctx, time.Duration(cfg.Timeout))
 		defer cancel()
 	}
-	// A repair must never outlive its base. The watcher below cancels this
+	// A direct push must never outlive its base. The watcher below cancels this
 	// context as soon as the branch head moves, so an agent working on an
-	// already-superseded revision stops instead of running out its timeout.
+	// already-superseded revision stops instead of running out its timeout. A
+	// pull request may outlive its base: it is based on the revision it names.
 	ctx, cancelRepair := context.WithCancelCause(ctx)
 	defer cancelRepair(nil)
 
@@ -229,7 +234,7 @@ func repairAt(ctx context.Context, cfg Config, revision, prompt, message string,
 		}
 	}
 	stopHeadWatch := func() {}
-	if cfg.Branch != "" && SHA(revision) {
+	if checkLatest && cfg.Branch != "" && SHA(revision) {
 		stopHeadWatch = watchBranchHead(ctx, clone, cfg.Branch, revision, cancelRepair, repairHeadInterval(time.Duration(cfg.Poll)), log)
 	}
 	defer stopHeadWatch()
@@ -352,10 +357,12 @@ func repairAt(ctx context.Context, cfg Config, revision, prompt, message string,
 	return committed, nil
 }
 
-// repairGuardFor builds the guard for a branch failure: the same failing checks
-// keep the repair alive, while green checks or a different failure make the
-// in-flight repair obsolete.
-func repairGuardFor(verdict checkReader, signature string) repairGuard {
+// repairGuardFor builds the guard for a branch failure. Green checks always make
+// the repair obsolete. A direct push also stops when the failure on its exact
+// revision changes; a pull request keeps working through a changed or flaky
+// check set, because the next observation will start a fresh repair for a
+// genuinely different failure instead of throwing away this attempt.
+func repairGuardFor(verdict checkReader, signature string, exactFailure bool) repairGuard {
 	return func(ctx context.Context, revision string) (bool, string, error) {
 		checks, err := verdict.checks(ctx, revision)
 		if err != nil {
@@ -364,7 +371,7 @@ func repairGuardFor(verdict checkReader, signature string) repairGuard {
 		switch {
 		case checks.State == healthGreen:
 			return false, fmt.Sprintf("The checks on %s are now green; the repair was abandoned.", short(revision)), nil
-		case checks.State == healthRed && failureSignature(checks) != signature:
+		case exactFailure && checks.State == healthRed && failureSignature(checks) != signature:
 			return false, fmt.Sprintf("The failing checks on %s changed; the repair was abandoned.", short(revision)), nil
 		default:
 			return true, "", nil
