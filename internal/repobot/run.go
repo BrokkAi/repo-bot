@@ -36,16 +36,13 @@ type Request struct {
 // resource is the serialized progress reporter. Running them together means a
 // long repair never delays a release and a long release never hides a repair.
 func concurrentDuties(ctx context.Context, cfg Config, log *slog.Logger, gh githubClient, agent Agent, head string) (*botapi.ReleaseReport, *BranchHealth, error) {
-	// A release this build cannot even prepare (an unmigrated workspace, a
-	// failed target lookup) is a release problem. Branch health still runs.
-	pending := false
+	// A release this build cannot even prepare (a failed target lookup) is a
+	// release problem. Branch health still runs.
+	pending := pendingRelease(cfg)
 	target := ""
-	releaseErr := migrateReleaseWorkspace(ctx, cfg, log)
-	if releaseErr == nil {
-		pending = pendingRelease(cfg)
-		if !pending {
-			target, releaseErr = releaseTarget(ctx, cfg, gh, head)
-		}
+	var releaseErr error
+	if !pending {
+		target, releaseErr = releaseTarget(ctx, cfg, gh, head)
 	}
 	var (
 		wg      sync.WaitGroup

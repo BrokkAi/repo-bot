@@ -186,7 +186,7 @@ func TestDivergentPreparationMergesConcurrentWorkAndStartsNextJobSeparately(t *t
 	}
 }
 
-func TestRestartPreservesPendingBranchAndDirtyWork(t *testing.T) {
+func TestRestartRecreatesTheWorkspaceAndKeepsThePendingJob(t *testing.T) {
 	f := newFixture(t)
 	var branch string
 	calls := 0
@@ -197,13 +197,28 @@ func TestRestartPreservesPendingBranchAndDirtyWork(t *testing.T) {
 			branch = job.WorkBranch
 			writeTestFile(t, filepath.Join(f.engine.config.Directory, "manifest"), "unfinished PR fix")
 		} else {
-			if job.WorkBranch != branch || localGit(t, f.engine.config.Directory, "branch", "--show-current") != branch {
+			if job.WorkBranch != branch {
 				t.Fatal("restart changed the pending PR branch")
 			}
-			data, _ := os.ReadFile(filepath.Join(f.engine.config.Directory, "manifest"))
-			if string(data) != "unfinished PR fix" {
-				t.Fatal("restart discarded pending edits")
+			// The checkout is disposable. A restart recreates it at the fetched
+			// branch, so an uncommitted edit from the interrupted process is
+			// gone, the worktree is detached, and the pushed/local job branch is
+			// still available to resume from.
+			dir := f.engine.config.Directory
+			data, _ := os.ReadFile(filepath.Join(dir, "manifest"))
+			if string(data) == "unfinished PR fix" {
+				t.Fatal("restart preserved an interrupted process's edits")
 			}
+			if localGit(t, dir, "branch", "--show-current") != "" {
+				t.Fatal("restart checked out a branch instead of a fresh detached workspace")
+			}
+			if localGit(t, f.source, "rev-parse", "master") != localGit(t, dir, "rev-parse", "HEAD") {
+				t.Fatal("recreated workspace is not at the fetched branch")
+			}
+			if localGit(t, dir, "rev-parse", "--verify", "refs/heads/"+branch) == "" {
+				t.Fatal("the pending job's branch was lost with the checkout")
+			}
+			localGit(t, dir, "switch", branch)
 		}
 		return Result{}, errors.New("fixture pending PR")
 	})

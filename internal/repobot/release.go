@@ -3,7 +3,6 @@ package repobot
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"path/filepath"
 	"strconv"
@@ -90,29 +89,6 @@ func releaseConfig(cfg Config) (releasebot.Config, bool) {
 		rc.GitHub.Assets = enabled.Assets
 	}
 	return rc, true
-}
-
-// migrateReleaseWorkspace moves a release checkout left at the old sibling path
-// into the workspace root, updating the engine's saved state in the same step.
-// It is a no-op once the workspace is in place, so it is safe to call on every
-// release check.
-func migrateReleaseWorkspace(ctx context.Context, cfg Config, log *slog.Logger) error {
-	rc, ok := releaseConfig(cfg)
-	if !ok {
-		return nil
-	}
-	legacy := cfg.Directory + "-release"
-	if rc.Directory == legacy {
-		return nil
-	}
-	moved, err := releasebot.RelocateWorktree(ctx, rc, legacy)
-	if err != nil {
-		return fmt.Errorf("migrate release workspace: %w", err)
-	}
-	if moved && log != nil {
-		log.Info("Moved release workspace into the job workspace root", "from", legacy, "to", rc.Directory)
-	}
-	return nil
 }
 
 // escalations is how many repair-and-retry rounds this workspace allows.

@@ -64,12 +64,18 @@ func ReadState(cfg Config) (*State, error) {
 	if err := json.Unmarshal(data, &s); err != nil {
 		return nil, fmt.Errorf("invalid state, refusing to guess publication status: %w", err)
 	}
-	if s.Format != 1 || s.Remote != cfg.Remote || s.Branch != cfg.Branch || s.Directory != cfg.Directory {
+	// The checkout path is deliberately not part of the identity. Job
+	// checkouts are ephemeral and may be recreated under a different path; the
+	// durable identity is the repository and branch, and the job is described
+	// by the state itself.
+	if s.Format != 1 || s.Remote != cfg.Remote || s.Branch != cfg.Branch {
 		return nil, errors.New("state version or repository identity does not match this configuration")
 	}
 	return &s, nil
 }
 func writeState(cfg Config, state *State) error {
+	// Record the workspace in use now; it is informational, not identity.
+	state.Directory = cfg.Directory
 	data, err := json.MarshalIndent(state, "", "  ")
 	if err != nil {
 		return err

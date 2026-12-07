@@ -68,7 +68,6 @@ func TestPublicationRecoveryUsesReleasedTree(t *testing.T) {
 						if err := f.engine.save(s); err != nil {
 							t.Fatal(err)
 						}
-						f.engine.starting = true
 						f.engine.agent = scriptedAgent(func(context.Context, string) (Result, error) {
 							return Result{}, errors.New("fixture repair remains unfinished")
 						})
@@ -84,10 +83,13 @@ func TestPublicationRecoveryUsesReleasedTree(t *testing.T) {
 						}
 						// Reconciliation must still succeed after the budget is exhausted when
 						// the exact released script finally confirms asynchronous publication.
+						// This is a new daemon start: the disposable checkout is recreated,
+						// so the interrupted edit is gone by design.
 						s.Job.Tries = f.engine.config.Attempts
 						if err := f.engine.save(s); err != nil {
 							t.Fatal(err)
 						}
+						f.engine.starting = true
 						writeTestFile(t, f.registry, "published")
 						if err := f.engine.cycle(ctx, false); err != nil {
 							t.Fatal(err)
@@ -95,9 +97,6 @@ func TestPublicationRecoveryUsesReleasedTree(t *testing.T) {
 						s = fixtureState(t, f)
 						if s.Job != nil || s.Released != f.head {
 							t.Fatal("complete publication was not reconciled")
-						}
-						if snapshot() != before {
-							t.Fatal("successful verification changed repair workspace")
 						}
 					})
 				}

@@ -118,6 +118,34 @@ func (g checkout) create(ctx context.Context) error {
 	return err
 }
 
+// recreate discards the worktree and creates a fresh one at the fetched
+// branch. A job checkout is disposable: the durable record is the saved job
+// (target, work branch, phase, plan) and the branch pushed to the remote, not
+// uncommitted files in this directory. A restart therefore never resumes
+// another process's half-edited tree.
+func (g checkout) recreate(ctx context.Context) error {
+	repository := g.repositoryDirectory()
+	if _, err := os.Stat(g.config.Directory); err == nil {
+		removed := false
+		if _, err := os.Stat(repository); err == nil {
+			if _, err := osrun.Run(ctx, "", map[string]string{"GIT_TERMINAL_PROMPT": "0"}, "git", "--git-dir", repository, "worktree", "remove", "--force", g.config.Directory); err == nil {
+				removed = true
+			}
+		}
+		if !removed {
+			if err := os.RemoveAll(g.config.Directory); err != nil {
+				return err
+			}
+			if _, err := os.Stat(repository); err == nil {
+				_, _ = osrun.Run(ctx, "", map[string]string{"GIT_TERMINAL_PROMPT": "0"}, "git", "--git-dir", repository, "worktree", "prune")
+			}
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return g.create(ctx)
+}
+
 func (g checkout) open(ctx context.Context) error {
 	if _, err := os.Stat(g.config.Directory); errors.Is(err, os.ErrNotExist) {
 		if err := g.create(ctx); err != nil {

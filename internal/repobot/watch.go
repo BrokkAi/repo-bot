@@ -55,10 +55,10 @@ func watch(ctx context.Context, cfg Config, log *slog.Logger, once bool, release
 	if err := workspaceManager(cfg).Prune(ctx, workspace.Health, workspace.ReleaseRepair); err != nil && log != nil {
 		log.Warn("Could not prune old job workspaces", "error", err)
 	}
-	// Older builds derived per-duty directories from the managed checkout.
-	// They are not part of the job-workspace model and are discarded on the
-	// first run of this build.
-	removeLegacyWorkspaces(ctx, cfg, log)
+	// Checkouts are not durable. Discard the release engine's working copy and
+	// the per-duty directories older builds derived from the managed checkout;
+	// the job state and pushed branches are reconnected to fresh workspaces.
+	resetEphemeralCheckouts(ctx, cfg, log)
 	saved, err := ReadState(cfg)
 	if err != nil {
 		return err
@@ -228,9 +228,6 @@ func releaseOnce(ctx context.Context, cfg Config, log *slog.Logger) error {
 	// is applied rather than trusting the deployment configuration alone.
 	if _, ok := releaseConfig(cfg); !ok {
 		return nil
-	}
-	if err := migrateReleaseWorkspace(ctx, cfg, log); err != nil {
-		return err
 	}
 	if pendingRelease(cfg) {
 		_, err := shipRelease(ctx, cfg, log, "")

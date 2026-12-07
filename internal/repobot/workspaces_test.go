@@ -8,11 +8,12 @@ import (
 	"testing"
 )
 
-func TestLegacyDerivedWorkspacesAreRemoved(t *testing.T) {
+func TestEphemeralCheckoutsAreRemovedOnStartupButTheSetupCacheIsKept(t *testing.T) {
 	origin, head := originRepository(t)
 	cfg := testWorkspace(t)
 	cfg.Remote = origin
 	cfg.Branch = "main"
+	cfg.WorkspaceDirectory = filepath.Join(t.TempDir(), "workspaces")
 	cfg, err := cfg.resolved()
 	if err != nil {
 		t.Fatal(err)
@@ -29,11 +30,34 @@ func TestLegacyDerivedWorkspacesAreRemoved(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	removeLegacyWorkspaces(ctx, cfg, nil)
-	for _, dir := range []string{cfg.Directory + "-repairs", cfg.Directory + "-setup"} {
-		if _, err := os.Stat(dir); !os.IsNotExist(err) {
-			t.Fatalf("legacy workspace %s survived: %v", dir, err)
+	release := filepath.Join(cfg.WorkspaceDirectory, "release")
+	if err := os.MkdirAll(release, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFile(filepath.Join(release, "leftover.txt"), "release workspace"); err != nil {
+		t.Fatal(err)
+	}
+	legacyRelease := cfg.Directory + "-release"
+	if err := os.MkdirAll(legacyRelease, 0700); err != nil {
+		t.Fatal(err)
+	}
+	lock := cfg.Directory + "-release.release-bot.lock"
+	if err := writeFile(lock, ""); err != nil {
+		t.Fatal(err)
+	}
+	setupCache := filepath.Join(cfg.WorkspaceDirectory, "setup", "cache")
+	if err := os.MkdirAll(setupCache, 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	resetEphemeralCheckouts(ctx, cfg, nil)
+	for _, path := range []string{release, legacyRelease, cfg.Directory + "-repairs", cfg.Directory + "-setup", lock} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("ephemeral path %s survived: %v", path, err)
 		}
+	}
+	if _, err := os.Stat(setupCache); err != nil {
+		t.Fatalf("setup cache was removed: %v", err)
 	}
 	list := gitOutput(t, cfg.Directory, "worktree", "list", "--porcelain")
 	for _, dir := range []string{repair, setup} {
