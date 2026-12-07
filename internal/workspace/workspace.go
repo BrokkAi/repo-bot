@@ -199,6 +199,17 @@ func (m *Manager) remove(ctx context.Context, dir string) error {
 	if statErr != nil {
 		return statErr
 	}
+	// On a fresh install there is no managed repository yet, so there is no
+	// registration to remove. The directory is still the bot's to discard.
+	if _, err := os.Stat(m.Repo); errors.Is(err, os.ErrNotExist) {
+		if rmErr := os.RemoveAll(dir); rmErr != nil {
+			return rmErr
+		}
+		_ = os.Remove(ownerPath(dir))
+		return nil
+	} else if err != nil {
+		return err
+	}
 	if _, err := m.git(ctx, m.Repo, "worktree", "remove", "--force", "--", dir); err != nil {
 		// A directory left by an older layout, or one whose worktree
 		// registration is already gone, cannot be removed by Git. Removing the

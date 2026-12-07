@@ -27,7 +27,7 @@ func TestWatchRunsHealthWhileAReleaseIsInFlight(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- watch(ctx, cfg, nil, false, release) }()
+	go func() { done <- watch(ctx, cfg, nil, false, release, nil) }()
 	select {
 	case <-started:
 	case <-time.After(5 * time.Second):

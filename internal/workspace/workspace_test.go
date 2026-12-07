@@ -211,3 +211,21 @@ func TestPruneClearsARegistrationWhoseDirectoryIsGone(t *testing.T) {
 		t.Fatalf("prune left an orphaned registration:\n%s", list)
 	}
 }
+
+func TestPruneWorksBeforeTheRepositoryExists(t *testing.T) {
+	root := t.TempDir()
+	manager := New(root, filepath.Join(t.TempDir(), "not-cloned-yet"))
+	stale := filepath.Join(root, string(Health), "stale")
+	if err := os.MkdirAll(stale, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stale, "leftover"), []byte("old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Prune(context.Background(), Health); err != nil {
+		t.Fatalf("first-run prune failed without a managed repository: %v", err)
+	}
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Fatalf("stale workspace survived: %v", err)
+	}
+}

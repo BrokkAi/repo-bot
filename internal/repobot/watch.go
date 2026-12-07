@@ -23,12 +23,13 @@ type releaseCheck func(context.Context, Config, *slog.Logger) error
 // separate workspaces; only the live display is shared. It logs and saves what
 // each run found.
 func Watch(ctx context.Context, cfg Config, log *slog.Logger, once bool) error {
-	return watch(ctx, cfg, log, once, nil)
+	return watch(ctx, cfg, log, once, nil, nil)
 }
 
-// watch is Watch with the release duty injectable for tests. A nil release
-// check means the production release engine.
-func watch(ctx context.Context, cfg Config, log *slog.Logger, once bool, release releaseCheck) error {
+// watch is Watch with the release duty and the branch-health agent injectable
+// for tests. A nil release check means the production release engine; a nil
+// agent means the configured ACP process.
+func watch(ctx context.Context, cfg Config, log *slog.Logger, once bool, release releaseCheck, agent Agent) error {
 	if log == nil {
 		log = slog.Default()
 	}
@@ -108,7 +109,7 @@ func watch(ctx context.Context, cfg Config, log *slog.Logger, once bool, release
 			defer wg.Done()
 			releaseErr = release(ctx, cfg, log)
 		}()
-		result, runErr := Run(ctx, cfg, healthRequest(), nil, log)
+		result, runErr := Run(ctx, cfg, healthRequest(), agent, log)
 		wg.Wait()
 		o := observation(result, runErr)
 		logObservation(log, cfg, o)
@@ -140,7 +141,7 @@ func watch(ctx context.Context, cfg Config, log *slog.Logger, once bool, release
 	// the inventory would cost a request per page and one ancestry proof per
 	// merged pull request for data nothing here reads.
 	for {
-		result, runErr := Run(ctx, cfg, healthRequest(), nil, log)
+		result, runErr := Run(ctx, cfg, healthRequest(), agent, log)
 		o := observation(result, runErr)
 		logObservation(log, cfg, o)
 		if ctx.Err() == nil {
