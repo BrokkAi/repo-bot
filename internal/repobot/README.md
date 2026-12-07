@@ -68,7 +68,8 @@ override it. The package's own fields are:
 
 | Field | Meaning |
 | --- | --- |
-| `remote`, `branch`, `directory`, `state_directory` | Private checkout and state. |
+| `remote`, `branch`, `directory`, `state_directory` | Managed Git repository and durable state. |
+| `workspace_directory` | Private checkouts for jobs. Defaults to `<state_directory>/workspaces`; the managed repository is never an agent workspace. |
 | `instruction_files` | Repository instruction files handed to the agent. |
 | `agent` | ACP command, environment, model and effort. |
 | `github.host`, `github.repo` | Enterprise host, or a local mirror's GitHub repository. |

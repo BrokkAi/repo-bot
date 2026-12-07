@@ -10,8 +10,10 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"github.com/BrokkAi/repo-bot/internal/toolchain"
+	"github.com/BrokkAi/repo-bot/internal/workspace"
 )
 
 // Job is the repository-owned half of a bot configuration. It is read from the
@@ -29,7 +31,15 @@ type Job struct {
 // prepareJob reads the job definition, applies it to cfg, and runs the job's
 // setup steps in a clean worktree at head. It is safe to call on every run:
 // setup is cached by the definition in the tools directory.
+//
+// Branch health and release run in separate loops, so both can prepare the same
+// checkout. Serialize them: they share one setup worktree and the process
+// environment the setup steps export.
+var prepareJobMu sync.Mutex
+
 func prepareJob(ctx context.Context, cfg *Config, head string, log *slog.Logger) error {
+	prepareJobMu.Lock()
+	defer prepareJobMu.Unlock()
 	path := cfg.jobPath
 	if path == "" {
 		path = cfg.Job
@@ -58,11 +68,17 @@ func prepareJob(ctx context.Context, cfg *Config, head string, log *slog.Logger)
 	}
 	report := observe(ctx)
 	report(Progress{Phase: "setting up", Task: "Running job setup"})
-	work, err := clone.setupWorktree(ctx, head)
-	if err != nil {
-		return fmt.Errorf("prepare setup worktree: %w", err)
+	// The setup steps run in their own job checkout. It is reused so a custom
+	// step can leave a cache behind; tracked files are reset to this head and
+	// untracked files are kept.
+	if !SHA(head) {
+		return errors.New("invalid setup revision")
 	}
-	env, err := toolchain.RunSetup(ctx, cfg.Setup, work.config.Directory, filepath.Join(cfg.StateDirectory, "tools"), log)
+	work, err := workspaceManager(*cfg).Acquire(ctx, workspace.Setup, "cache", head, workspace.Options{Reuse: true, KeepUntracked: true})
+	if err != nil {
+		return fmt.Errorf("prepare setup workspace: %w", err)
+	}
+	env, err := toolchain.RunSetup(ctx, cfg.Setup, work.Dir, filepath.Join(cfg.StateDirectory, "tools"), log)
 	if err != nil {
 		return fmt.Errorf("job setup: %w", err)
 	}

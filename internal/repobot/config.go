@@ -43,14 +43,19 @@ type GitHubConfig struct {
 }
 
 type Config struct {
-	Remote           string       `json:"remote"`
-	Branch           string       `json:"branch"`
-	Directory        string       `json:"directory"`
-	StateDirectory   string       `json:"state_directory"`
-	InstructionFiles []string     `json:"instruction_files"`
-	Agent            AgentConfig  `json:"agent"`
-	GitHub           GitHubConfig `json:"github"`
-	Timeout          Duration     `json:"timeout"`
+	Remote         string `json:"remote"`
+	Branch         string `json:"branch"`
+	Directory      string `json:"directory"`
+	StateDirectory string `json:"state_directory"`
+	// WorkspaceDirectory holds the private checkouts jobs run in. Directory is
+	// the managed Git repository those checkouts borrow objects from; it is
+	// never an agent's working directory. Empty means a "workspaces" directory
+	// under StateDirectory.
+	WorkspaceDirectory string       `json:"workspace_directory,omitempty"`
+	InstructionFiles   []string     `json:"instruction_files"`
+	Agent              AgentConfig  `json:"agent"`
+	GitHub             GitHubConfig `json:"github"`
+	Timeout            Duration     `json:"timeout"`
 	// Poll is the standalone observation interval. Town schedules its own runs.
 	Poll Duration `json:"poll"`
 	// MaxRepairs bounds the agent attempts spent on one failure signature. A
@@ -170,6 +175,14 @@ func ReadConfig(filename string) (Config, error) {
 			return cfg, err
 		}
 	}
+	if cfg.WorkspaceDirectory != "" {
+		if !filepath.IsAbs(cfg.WorkspaceDirectory) {
+			cfg.WorkspaceDirectory = filepath.Join(base, cfg.WorkspaceDirectory)
+		}
+		if cfg.WorkspaceDirectory, err = canonical(cfg.WorkspaceDirectory); err != nil {
+			return cfg, err
+		}
+	}
 	return cfg, cfg.Validate()
 }
 
@@ -183,6 +196,15 @@ func isRemoteURL(raw string) bool {
 }
 
 func canonical(path string) (string, error) { return resolvePath(filepath.Clean(path), 0) }
+
+// inside reports whether child is parent or a path below it.
+func inside(parent, child string) bool {
+	rel, err := filepath.Rel(parent, child)
+	return err == nil && (rel == "." || filepath.IsLocal(rel))
+}
+
+// overlaps reports whether either path is the other or lives below it.
+func overlaps(a, b string) bool { return inside(a, b) || inside(b, a) }
 
 func resolvePath(path string, depth int) (string, error) {
 	if depth > 255 {
@@ -241,7 +263,16 @@ func (c Config) resolved() (Config, error) {
 	if c.StateDirectory, err = filepath.Abs(c.StateDirectory); err != nil {
 		return c, err
 	}
-	c.StateDirectory, err = canonical(c.StateDirectory)
+	if c.StateDirectory, err = canonical(c.StateDirectory); err != nil {
+		return c, err
+	}
+	if c.WorkspaceDirectory == "" {
+		c.WorkspaceDirectory = filepath.Join(c.StateDirectory, "workspaces")
+	}
+	if c.WorkspaceDirectory, err = filepath.Abs(c.WorkspaceDirectory); err != nil {
+		return c, err
+	}
+	c.WorkspaceDirectory, err = canonical(c.WorkspaceDirectory)
 	return c, err
 }
 
@@ -268,13 +299,22 @@ func (c Config) validate(allowDefaultBranch bool) error {
 	if c.Directory == "" || c.StateDirectory == "" {
 		return errors.New("directory and state_directory are required")
 	}
-	for _, pair := range [][2]string{{c.Directory, c.StateDirectory}, {c.StateDirectory, c.Directory}, {c.Directory + "-repairs", c.StateDirectory}, {c.StateDirectory, c.Directory + "-repairs"}, {c.Directory + "-setup", c.StateDirectory}, {c.StateDirectory, c.Directory + "-setup"}} {
-		rel, err := filepath.Rel(pair[0], pair[1])
-		if err != nil {
-			return err
+	if overlaps(c.Directory, c.StateDirectory) || overlaps(c.StateDirectory, c.Directory) {
+		return errors.New("checkout and state directories must not overlap")
+	}
+	if c.WorkspaceDirectory != "" {
+		// The managed repository is the source of worktrees. Putting a
+		// workspace root inside it, or the repository inside a workspace root,
+		// would let cleanup touch the repository or a checkout borrow the wrong
+		// Git metadata.
+		if overlaps(c.Directory, c.WorkspaceDirectory) {
+			return errors.New("checkout and workspace directories must not overlap")
 		}
-		if rel == "." || filepath.IsLocal(rel) {
-			return errors.New("checkout and state directories must not overlap")
+		// Workspaces may live under the state directory (the default), but the
+		// state directory may not live under the workspace root: pruning
+		// ephemeral workspaces must never be able to remove state.
+		if inside(c.WorkspaceDirectory, c.StateDirectory) {
+			return errors.New("state directory must not be inside the workspace directory")
 		}
 	}
 	if c.Agent.Effort != "" && strings.TrimSpace(c.Agent.Effort) == "" {

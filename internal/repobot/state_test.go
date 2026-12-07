@@ -9,7 +9,7 @@ import (
 	"unicode/utf8"
 )
 
-func workspace(t *testing.T) Config {
+func testWorkspace(t *testing.T) Config {
 	t.Helper()
 	root := t.TempDir()
 	cfg := DefaultConfig()
@@ -26,7 +26,7 @@ func workspace(t *testing.T) Config {
 }
 
 func TestStateRoundTrip(t *testing.T) {
-	cfg := workspace(t)
+	cfg := testWorkspace(t)
 	saved, err := ReadState(cfg)
 	if err != nil || saved != nil {
 		t.Fatalf("a workspace with no state must report none: %v %v", saved, err)
@@ -54,7 +54,7 @@ func TestStateRoundTrip(t *testing.T) {
 }
 
 func TestStateFromAnotherWorkspaceIsRefused(t *testing.T) {
-	cfg := workspace(t)
+	cfg := testWorkspace(t)
 	if err := writeState(cfg, &State{Head: strings.Repeat("b", 40)}); err != nil {
 		t.Fatal(err)
 	}
@@ -67,19 +67,19 @@ func TestStateFromAnotherWorkspaceIsRefused(t *testing.T) {
 
 func TestSecondWatchOnTheSameBranchIsRefused(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	cfg := workspace(t)
+	cfg := testWorkspace(t)
 	unlock, err := lockWatch(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// Another workspace for the same repository branch would spend the same
 	// repair budget and push competing repairs.
-	other := workspace(t)
+	other := testWorkspace(t)
 	if err := Watch(t.Context(), other, nil, true); err == nil || !strings.Contains(err.Error(), "another process holds") {
 		t.Fatalf("a second watch must be refused, got %v", err)
 	}
 	unlock()
-	release := workspace(t)
+	release := testWorkspace(t)
 	release.Branch = "release"
 	unlockRelease, err := lockWatch(release)
 	if err != nil {
@@ -94,7 +94,7 @@ func TestSecondWatchOnTheSameBranchIsRefused(t *testing.T) {
 }
 
 func TestLargeHistoryStaysReadable(t *testing.T) {
-	cfg := workspace(t)
+	cfg := testWorkspace(t)
 	// Compiler output is full of characters JSON escapes six bytes wide, so a
 	// full history of bounded details can still outgrow what ReadState reads.
 	detail := truncate(strings.Repeat("<T>&", 1000), 2000)
@@ -115,7 +115,7 @@ func TestLargeHistoryStaysReadable(t *testing.T) {
 }
 
 func TestStateRejectsUnknownFields(t *testing.T) {
-	cfg := workspace(t)
+	cfg := testWorkspace(t)
 	if err := os.MkdirAll(cfg.StateDirectory, 0700); err != nil {
 		t.Fatal(err)
 	}

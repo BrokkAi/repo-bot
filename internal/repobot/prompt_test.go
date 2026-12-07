@@ -6,7 +6,7 @@ import (
 )
 
 func TestRepairPromptNamesTheFailureAndForbidsWeakeningIt(t *testing.T) {
-	cfg := workspace(t)
+	cfg := testWorkspace(t)
 	cfg.Verify = []string{"make", "check"}
 	prompt := repairPrompt(cfg, "main", strings.Repeat("c", 40), []Check{{Name: "build", Conclusion: "failure", Summary: "undefined: Reconcile", URL: "https://example.test/run/1"}}, "### AGENTS.md\n\nRun go test.")
 	for _, want := range []string{"acme/orchard", "main", "build", "undefined: Reconcile", "https://example.test/run/1", "make check", "Run go test."} {
@@ -23,7 +23,7 @@ func TestRepairPromptNamesTheFailureAndForbidsWeakeningIt(t *testing.T) {
 }
 
 func TestInstructionsStayInsideTheCheckout(t *testing.T) {
-	cfg := workspace(t)
+	cfg := testWorkspace(t)
 	cfg.InstructionFiles = []string{"../escape.md", "AGENTS.md"}
 	dir := t.TempDir()
 	if err := writeFile(dir+"/AGENTS.md", "Keep it small."); err != nil {

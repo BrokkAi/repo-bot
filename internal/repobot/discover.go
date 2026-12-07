@@ -129,6 +129,10 @@ func Discover(ctx context.Context, target, branch string) (Config, error) {
 	if err != nil {
 		return cfg, err
 	}
+	cfg.WorkspaceDirectory, err = canonical(filepath.Join(workspace, "workspaces"))
+	if err != nil {
+		return cfg, err
+	}
 	// Validation also requires a GitHub repository, which a local mirror names
 	// only through configuration; the caller validates the finished settings.
 	return cfg, nil

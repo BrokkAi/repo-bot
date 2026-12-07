@@ -3,6 +3,7 @@
   "branch": "main",
   "directory": "/data/checkout",
   "state_directory": "/data/state",
+  "workspace_directory": "/data/workspaces",
   "timeout": "1h",
   "poll": "15m",
   "max_repairs": 3,

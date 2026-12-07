@@ -23,7 +23,7 @@ func TestDecodeJobRejectsUnknownFields(t *testing.T) {
 }
 
 func TestApplyJobOverridesOnlyPresentFields(t *testing.T) {
-	cfg := workspace(t)
+	cfg := testWorkspace(t)
 	cfg.Setup = []toolchain.Step{{Uses: "rust"}}
 	cfg.Verify = []string{"deployment"}
 	cfg.InstructionFiles = []string{"DEPLOY.md"}
@@ -133,7 +133,7 @@ func TestPrepareJobReadsAndRunsTheJob(t *testing.T) {
 	head := git("rev-parse", "HEAD")
 
 	root := t.TempDir()
-	cfg := workspace(t)
+	cfg := testWorkspace(t)
 	cfg.Remote = source
 	cfg.Branch = "main"
 	cfg.Directory = filepath.Join(root, "checkout")

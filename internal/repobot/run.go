@@ -17,7 +17,11 @@ type Request struct {
 	// pulls, releases and release ancestry are not read. A standalone watch
 	// never needs them: the inventory belongs to Town, and the release duty
 	// discovers its own range.
-	SkipInventory   bool
+	SkipInventory bool
+	// SkipRelease runs branch health alone. A watch runs the release duty in
+	// its own loop, so a release that waits hours for CI never delays a repair
+	// and its failures are never recorded as branch health.
+	SkipRelease     bool
 	InventorySince  *time.Time
 	InventoryBranch string
 	// SinceHead is the branch head Town last observed. The inventory names the
@@ -32,20 +36,22 @@ type Request struct {
 // resource is the serialized progress reporter. Running them together means a
 // long repair never delays a release and a long release never hides a repair.
 func concurrentDuties(ctx context.Context, cfg Config, log *slog.Logger, gh githubClient, agent Agent, head string) (*botapi.ReleaseReport, *BranchHealth, error) {
-	pending := pendingRelease(cfg)
+	// A release this build cannot even prepare (an unmigrated workspace, a
+	// failed target lookup) is a release problem. Branch health still runs.
+	pending := false
 	target := ""
-	if !pending {
-		var err error
-		if target, err = releaseTarget(ctx, cfg, gh, head); err != nil {
-			return nil, nil, err
+	releaseErr := migrateReleaseWorkspace(ctx, cfg, log)
+	if releaseErr == nil {
+		pending = pendingRelease(cfg)
+		if !pending {
+			target, releaseErr = releaseTarget(ctx, cfg, gh, head)
 		}
 	}
 	var (
-		wg         sync.WaitGroup
-		release    *botapi.ReleaseReport
-		releaseErr error
+		wg      sync.WaitGroup
+		release *botapi.ReleaseReport
 	)
-	if pending || target != "" {
+	if releaseErr == nil && (pending || target != "") {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -106,6 +112,10 @@ func Run(ctx context.Context, cfg Config, request Request, agent Agent, log *slo
 		}
 		gh.config = cfg
 		result := Result{Inventory: &inventory, SkipInventory: true}
+		if request.SkipRelease {
+			result.Health, err = assess(ctx, cfg, gh, agent, inventory.Head, log)
+			return result, err
+		}
 		result.Release, result.Health, err = concurrentDuties(ctx, cfg, log, gh, agent, inventory.Head)
 		return result, err
 	}
@@ -135,6 +145,10 @@ func Run(ctx context.Context, cfg Config, request Request, agent Agent, log *slo
 		}
 	}
 	result := Result{Inventory: &inventory}
+	if request.SkipRelease {
+		result.Health, err = assess(ctx, cfg, gh, agent, inventory.Head, log)
+		return result, err
+	}
 	result.Release, result.Health, err = concurrentDuties(ctx, cfg, log, gh, agent, inventory.Head)
 	return result, err
 }

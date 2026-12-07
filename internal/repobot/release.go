@@ -3,6 +3,7 @@ package repobot
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"path/filepath"
 	"strconv"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/BrokkAi/repo-bot/internal/botapi"
 	"github.com/BrokkAi/repo-bot/internal/releasebot"
+	"github.com/BrokkAi/repo-bot/internal/workspace"
 )
 
 // defaultEscalations is how many repair-and-retry rounds a failed release gets
@@ -34,8 +36,9 @@ func releaseConfig(cfg Config) (releasebot.Config, bool) {
 	rc.Branch = cfg.Branch
 	// The engine keeps a working copy of its own. Sharing this bot's checkout
 	// would put its work branch and the repair worktrees in one repository, and
-	// the two would fight over the same HEAD.
-	rc.Directory = cfg.Directory + "-release"
+	// the two would fight over the same HEAD. Like every other job, it lives
+	// under the workspace root rather than beside the managed checkout.
+	rc.Directory = filepath.Join(workspaceRoot(cfg), "release")
 	rc.StateDirectory = filepath.Join(cfg.StateDirectory, "release")
 	rc.Agent = cfg.Agent
 	rc.Verify = cfg.Verify
@@ -87,6 +90,29 @@ func releaseConfig(cfg Config) (releasebot.Config, bool) {
 		rc.GitHub.Assets = enabled.Assets
 	}
 	return rc, true
+}
+
+// migrateReleaseWorkspace moves a release checkout left at the old sibling path
+// into the workspace root, updating the engine's saved state in the same step.
+// It is a no-op once the workspace is in place, so it is safe to call on every
+// release check.
+func migrateReleaseWorkspace(ctx context.Context, cfg Config, log *slog.Logger) error {
+	rc, ok := releaseConfig(cfg)
+	if !ok {
+		return nil
+	}
+	legacy := cfg.Directory + "-release"
+	if rc.Directory == legacy {
+		return nil
+	}
+	moved, err := releasebot.RelocateWorktree(ctx, rc, legacy)
+	if err != nil {
+		return fmt.Errorf("migrate release workspace: %w", err)
+	}
+	if moved && log != nil {
+		log.Info("Moved release workspace into the job workspace root", "from", legacy, "to", rc.Directory)
+	}
+	return nil
 }
 
 // escalations is how many repair-and-retry rounds this workspace allows.
@@ -362,5 +388,5 @@ func repairFailedRelease(ctx context.Context, cfg Config, log *slog.Logger) (str
 	// A pull request cannot unblock a release retry. Release escalation uses
 	// the direct verified push path even when branch repairs use PRs.
 	cfg.RepairMode = ""
-	return repairAt(ctx, cfg, head, prompt, message, false, "release", nil, log, nil)
+	return repairAt(ctx, cfg, head, prompt, message, false, "release", workspace.ReleaseRepair, nil, log, nil)
 }

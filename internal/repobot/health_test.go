@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/BrokkAi/repo-bot/internal/workspace"
 )
 
 type verdict struct {
@@ -29,7 +31,7 @@ func (f agentFunc) Execute(ctx context.Context, prompt string) (string, error) {
 const failingHead = "1111111111111111111111111111111111111111"
 
 func TestGreenBranchSpendsNoAttemptAndForgetsAnOlderFailure(t *testing.T) {
-	cfg := workspace(t)
+	cfg := testWorkspace(t)
 	if err := writeState(cfg, &State{Head: failingHead, Attempts: 3, Failure: "gave up"}); err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +54,7 @@ func TestGreenBranchSpendsNoAttemptAndForgetsAnOlderFailure(t *testing.T) {
 }
 
 func TestPendingChecksAreNotRepaired(t *testing.T) {
-	cfg := workspace(t)
+	cfg := testWorkspace(t)
 	agent := agentFunc(func(context.Context, string) (string, error) {
 		t.Fatal("a branch whose checks are still running must not be repaired")
 		return "", nil
@@ -67,7 +69,7 @@ func TestPendingChecksAreNotRepaired(t *testing.T) {
 }
 
 func TestRepairBudgetIsSpentPerFailure(t *testing.T) {
-	cfg := workspace(t)
+	cfg := testWorkspace(t)
 	origin, head := originRepository(t)
 	cfg.Remote = origin
 	cfg.Branch = "main"
@@ -120,7 +122,7 @@ func TestRepairBudgetIsSpentPerFailure(t *testing.T) {
 }
 
 func TestStaleHeadIsSupersededWithoutStartingTheAgent(t *testing.T) {
-	cfg := workspace(t)
+	cfg := testWorkspace(t)
 	origin, head := originRepository(t)
 	cfg.Remote = origin
 	cfg.Branch = "main"
@@ -164,7 +166,7 @@ func TestHeadMovedDuringRepairIsNotPushed(t *testing.T) {
 	var moved string
 	agent := agentFunc(func(context.Context, string) (string, error) {
 		moved = commitTo(t, origin, "Moved during repair")
-		return "", os.WriteFile(filepath.Join(cfg.Directory+"-repairs", "branch", "fixed.txt"), []byte("repaired\n"), 0o600)
+		return "", os.WriteFile(filepath.Join(jobWorkspace(t, cfg, workspace.Health), "fixed.txt"), []byte("repaired\n"), 0o600)
 	})
 	health, err := assess(context.Background(), cfg, red, agent, head, nil)
 	if err != nil {
@@ -235,7 +237,7 @@ func TestUnchangedBranchDoesNotCancelARepair(t *testing.T) {
 		// Give the head watcher time to read the remote more than once while
 		// the branch stays exactly where the repair started.
 		time.Sleep(30 * time.Millisecond)
-		return "", os.WriteFile(filepath.Join(cfg.Directory+"-repairs", "branch", "fixed.txt"), []byte("repaired\n"), 0o600)
+		return "", os.WriteFile(filepath.Join(jobWorkspace(t, cfg, workspace.Health), "fixed.txt"), []byte("repaired\n"), 0o600)
 	})
 	health, err := assess(context.Background(), cfg, red, agent, head, nil)
 	if err != nil {
@@ -270,7 +272,7 @@ func TestARepairDoesNotCancelItsOwnPublish(t *testing.T) {
 	}
 	red := &verdict{result: Checks{State: healthRed, Failing: []Check{{Name: "build", Conclusion: "failure"}}}}
 	agent := agentFunc(func(context.Context, string) (string, error) {
-		return "", os.WriteFile(filepath.Join(cfg.Directory+"-repairs", "branch", "fixed.txt"), []byte("repaired\n"), 0o600)
+		return "", os.WriteFile(filepath.Join(jobWorkspace(t, cfg, workspace.Health), "fixed.txt"), []byte("repaired\n"), 0o600)
 	})
 	health, err := assess(context.Background(), cfg, red, agent, head, nil)
 	if err != nil {
@@ -299,7 +301,7 @@ func TestPRModeDoesNotPublishAStaleRepair(t *testing.T) {
 	var moved string
 	agent := agentFunc(func(context.Context, string) (string, error) {
 		moved = commitTo(t, origin, "Green commits landed during repair")
-		return "", os.WriteFile(filepath.Join(cfg.Directory+"-repairs", "branch", "fixed.txt"), []byte("repaired\n"), 0o600)
+		return "", os.WriteFile(filepath.Join(jobWorkspace(t, cfg, workspace.Health), "fixed.txt"), []byte("repaired\n"), 0o600)
 	})
 	health, err := assess(context.Background(), cfg, red, agent, head, nil)
 	if err != nil {
@@ -349,7 +351,7 @@ exit 1
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	red := &verdict{result: Checks{State: healthRed, Failing: []Check{{Name: "build", Conclusion: "failure"}}}}
 	agent := agentFunc(func(context.Context, string) (string, error) {
-		return "", os.WriteFile(filepath.Join(cfg.Directory+"-repairs", "branch", "fixed.txt"), []byte("repaired\n"), 0o600)
+		return "", os.WriteFile(filepath.Join(jobWorkspace(t, cfg, workspace.Health), "fixed.txt"), []byte("repaired\n"), 0o600)
 	})
 	health, err := assess(context.Background(), cfg, red, agent, head, nil)
 	if err != nil {
@@ -371,7 +373,7 @@ exit 1
 }
 
 func TestProtectedBranchEndsTheRepairRatherThanRetrying(t *testing.T) {
-	cfg := workspace(t)
+	cfg := testWorkspace(t)
 	origin, head := originRepository(t)
 	cfg.Remote = origin
 	cfg.Branch = "main"
@@ -390,7 +392,7 @@ func TestProtectedBranchEndsTheRepairRatherThanRetrying(t *testing.T) {
 }
 
 func TestInventoryOnlyConfigurationReportsWithoutRepairing(t *testing.T) {
-	cfg := workspace(t)
+	cfg := testWorkspace(t)
 	cfg.Agent.Command = nil
 	red := &verdict{result: Checks{State: healthRed, Failing: []Check{{Name: "build", Conclusion: "failure"}}}}
 	health, err := assess(context.Background(), cfg, red, nil, failingHead, nil)
@@ -422,7 +424,7 @@ func TestRepairPublishesAVerifiedFixOntoTheBranch(t *testing.T) {
 	var seen string
 	agent := agentFunc(func(_ context.Context, prompt string) (string, error) {
 		seen = prompt
-		return "", os.WriteFile(filepath.Join(cfg.Directory+"-repairs", "branch", "fixed.txt"), []byte("repaired\n"), 0600)
+		return "", os.WriteFile(filepath.Join(jobWorkspace(t, cfg, workspace.Health), "fixed.txt"), []byte("repaired\n"), 0600)
 	})
 	health, err := assess(context.Background(), cfg, red, agent, head, nil)
 	if err != nil {
@@ -444,7 +446,7 @@ func TestRepairPublishesAVerifiedFixOntoTheBranch(t *testing.T) {
 
 func TestRunRepairsTheResolvedDefaultBranch(t *testing.T) {
 	origin, head := originRepository(t)
-	cfg := workspace(t)
+	cfg := testWorkspace(t)
 	cfg.Remote = origin
 	cfg.Branch = ""
 	cfg.Verify = []string{"test", "-f", "fixed.txt"}
@@ -457,7 +459,7 @@ func TestRunRepairsTheResolvedDefaultBranch(t *testing.T) {
 		if !strings.Contains(prompt, "main") {
 			t.Fatal("repair prompt omitted the resolved branch")
 		}
-		return "", os.WriteFile(filepath.Join(cfg.Directory+"-repairs", "branch", "fixed.txt"), []byte("repaired\n"), 0600)
+		return "", os.WriteFile(filepath.Join(jobWorkspace(t, cfg, workspace.Health), "fixed.txt"), []byte("repaired\n"), 0600)
 	})
 	result, err := Run(t.Context(), cfg, Request{}, agent, nil)
 	if err != nil {
@@ -487,7 +489,7 @@ func TestUnverifiedRepairIsNotPublished(t *testing.T) {
 	cfg.Verify = []string{"false"}
 	red := &verdict{result: Checks{State: healthRed, Failing: []Check{{Name: "build", Conclusion: "failure"}}}}
 	agent := agentFunc(func(context.Context, string) (string, error) {
-		return "", os.WriteFile(filepath.Join(cfg.Directory+"-repairs", "branch", "fixed.txt"), []byte("repaired\n"), 0600)
+		return "", os.WriteFile(filepath.Join(jobWorkspace(t, cfg, workspace.Health), "fixed.txt"), []byte("repaired\n"), 0600)
 	})
 	health, err := assess(context.Background(), cfg, red, agent, head, nil)
 	if err != nil {
