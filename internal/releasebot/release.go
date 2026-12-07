@@ -342,6 +342,7 @@ func (e *engine) supersede(ctx context.Context, s *State) (bool, error) {
 	if e.log != nil {
 		e.log.Info("Dropping stale release job", "reason", reason, "target", j.Target, "phase", j.Phase, "tries", j.Tries)
 	}
+	e.endPhase(s, "superseded")
 	s.Job = nil
 	if err := e.save(s); err != nil {
 		return false, err
@@ -464,6 +465,7 @@ func (e *engine) resume(ctx context.Context, s *State) error {
 	}
 	if j.Tries >= e.config.Attempts {
 		j.RetryAt = time.Time{}
+		e.endPhase(s, "failed")
 		if err := e.save(s); err != nil {
 			return err
 		}
@@ -472,6 +474,9 @@ func (e *engine) resume(ctx context.Context, s *State) error {
 	}
 	j.Tries++
 	j.AttemptStarted = e.now().UTC()
+	j.PhaseStarted = time.Time{}
+	j.Phases = nil
+	j.Checks = nil
 	j.Interruption = ""
 	j.SetupFailure = ""
 	j.RetryAt = e.now().Add(time.Duration(e.config.RetryDelay))
@@ -486,6 +491,7 @@ func (e *engine) resume(ctx context.Context, s *State) error {
 	}
 	if err == nil {
 		j.Candidate = &r
+		e.beginPhase(s, "verifying")
 		if err := e.save(s); err != nil {
 			return err
 		}
@@ -504,6 +510,7 @@ func (e *engine) resume(ctx context.Context, s *State) error {
 		j.Tries--
 		j.SetupFailure = err.Error()
 		j.RetryAt = time.Time{}
+		e.endPhase(s, "failed")
 		if saveErr := e.save(s); saveErr != nil {
 			return saveErr
 		}
@@ -516,6 +523,7 @@ func (e *engine) resume(ctx context.Context, s *State) error {
 	j.AttemptStarted = time.Time{}
 	j.Failure = detail
 	j.RetryAt = e.now().Add(time.Duration(e.config.RetryDelay))
+	e.endPhase(s, "failed")
 	if saveErr := e.save(s); saveErr != nil {
 		return saveErr
 	}
@@ -543,6 +551,7 @@ func (e *engine) interrupted(ctx context.Context, s *State, refund bool) error {
 		s.Job.Tries--
 	}
 	s.Job.AttemptStarted = time.Time{}
+	e.endPhase(s, "interrupted")
 	s.Job.Interruption = context.Cause(ctx).Error()
 	s.Job.RetryAt = time.Time{}
 	if err := e.save(s); err != nil {
@@ -612,6 +621,7 @@ func (e *engine) finish(s *State, r Result) error {
 		n.Release, n.Commit, n.Tag = "release:"+r.Tag, r.Commit, r.Tag
 		event = &n
 	}
+	e.endPhase(s, "done")
 	s.recordVerified(r, now)
 	s.Released = r.Commit
 	s.ReleasedAt = now

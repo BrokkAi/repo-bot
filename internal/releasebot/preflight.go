@@ -75,14 +75,21 @@ func (e *engine) publishAttempt(ctx context.Context, s *State) (Result, error) {
 			}
 			usable = false
 			job.BuildChecks = nil
+			job.Checks = nil
 			e.log.Info("Preparation checkpoint invalidated", "reason", err)
 		}
 	}
 	if !usable {
 		if job.Plan != nil && e.checkPreparedTree(ctx, job.Plan.Commit) != nil {
 			job.BuildChecks = nil
+			job.Checks = nil
 		}
-		job.Phase = "preflight"
+		// A prepared plan that can no longer be used means the phase that
+		// produced it failed; do not report it as a completed step.
+		if job.Phase == "validating" || job.Phase == "publish" {
+			e.endPhase(s, "failed")
+		}
+		e.beginPhase(s, "preflight")
 		job.NeedsPreparation = true
 		job.ValidatedAt = time.Time{}
 		// Preserve the prior plan and failure as focused repair context.
@@ -101,11 +108,12 @@ func (e *engine) publishAttempt(ctx context.Context, s *State) (Result, error) {
 			return Result{}, err
 		}
 		job.Plan = prepared.Plan
+		job.Checks = nil
 		job.NeedsPreparation = false
 	} else {
 		e.log.Info("Resuming prepared release", "commit", job.Plan.Commit, "tag", job.Plan.Tag)
 	}
-	s.Job.Phase = "validating"
+	e.beginPhase(s, "validating")
 	job.ValidatedAt = time.Time{}
 	if err := e.save(s); err != nil {
 		return Result{}, err
@@ -120,7 +128,7 @@ func (e *engine) publishAttempt(ctx context.Context, s *State) (Result, error) {
 		}
 		return Result{}, fmt.Errorf("publishability gate: %w", err)
 	}
-	s.Job.Phase = "publish"
+	e.beginPhase(s, "publish")
 	job.ValidatedAt = e.now().UTC()
 	if err := e.save(s); err != nil {
 		return Result{}, err
@@ -205,28 +213,57 @@ func (e *engine) validatePublicationChecks(ctx context.Context, target string, p
 			// Bind cached build success to the full plan, target and check position.
 			// Authorization, version and unknown check kinds are always live.
 			key := fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%s\n%s\n%d\n%d", encoded, target, destinationIndex, index))))
+			var record *CheckRecord
+			if state != nil {
+				state.Job.Checks = append(state.Job.Checks, CheckRecord{Destination: destination.Name, Kind: check.Kind, Started: e.now().UTC()})
+				record = &state.Job.Checks[len(state.Job.Checks)-1]
+			}
 			if state != nil && check.Kind == "build" && state.Job.BuildChecks[key] {
+				record.Ended = record.Started
+				record.Cached = true
+				if err := e.save(state); err != nil {
+					return err
+				}
 				e.log.Info("Reusing successful build check", "destination", destination.Name, "commit", plan.Commit)
 				continue
 			}
 			if state != nil {
+				// Persist the running check so the dashboard can show it live.
+				if err := e.save(state); err != nil {
+					return err
+				}
 				e.report(state, "validating", destination.Name+": "+check.Kind)
 			}
 			e.log.Info("checking publishability", "destination", destination.Name, "check", check.Kind, "environment", destination.Environment)
 			if _, err := osrun.Run(ctx, e.config.Directory, env, check.Command...); err != nil {
+				if record != nil {
+					record.Failed = true
+					record.Ended = e.now().UTC()
+					_ = e.save(state)
+				}
 				return fmt.Errorf("%s %s: %w", destination.Name, check.Kind, err)
+			}
+			if record != nil {
+				record.Ended = e.now().UTC()
 			}
 			if err := e.checkPreparedTree(ctx, plan.Commit); err != nil {
 				if state != nil {
 					state.Job.BuildChecks = nil
+					if record != nil {
+						record.Failed = true
+						record.Ended = e.now().UTC()
+					}
+					_ = e.save(state)
 				}
 				return err
 			}
-			if state != nil && check.Kind == "build" {
-				if state.Job.BuildChecks == nil {
-					state.Job.BuildChecks = make(map[string]bool)
+			if state != nil {
+				if check.Kind == "build" {
+					if state.Job.BuildChecks == nil {
+						state.Job.BuildChecks = make(map[string]bool)
+					}
+					state.Job.BuildChecks[key] = true
 				}
-				state.Job.BuildChecks[key] = true
 				if err := e.save(state); err != nil {
 					return err
 				}

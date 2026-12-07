@@ -20,10 +20,33 @@ type Result struct {
 	Detail string           `json:"detail,omitempty"`
 	Plan   *PublicationPlan `json:"plan,omitempty"`
 }
+
+// PhaseRecord is one phase of a release attempt. The dashboard uses these for
+// per-step progress and duration.
+type PhaseRecord struct {
+	Phase   string    `json:"phase"`
+	Started time.Time `json:"started"`
+	Ended   time.Time `json:"ended,omitempty"`
+	Outcome string    `json:"outcome,omitempty"`
+}
+
+// CheckRecord is one publishability check of the current attempt.
+type CheckRecord struct {
+	Destination string    `json:"destination"`
+	Kind        string    `json:"kind"`
+	Started     time.Time `json:"started"`
+	Ended       time.Time `json:"ended,omitempty"`
+	Failed      bool      `json:"failed,omitempty"`
+	Cached      bool      `json:"cached,omitempty"`
+}
+
 type Job struct {
-	Target     string    `json:"target"`
-	WorkBranch string    `json:"work_branch,omitempty"`
-	Started    time.Time `json:"started"`
+	Target       string        `json:"target"`
+	WorkBranch   string        `json:"work_branch,omitempty"`
+	Started      time.Time     `json:"started"`
+	PhaseStarted time.Time     `json:"phase_started,omitempty"`
+	Phases       []PhaseRecord `json:"phases,omitempty"`
+	Checks       []CheckRecord `json:"checks,omitempty"`
 	// AttemptStarted is when the current agent attempt began. It is cleared
 	// when the attempt ends. Started above is the job's age and deliberately
 	// survives restarts, because it bounds JobMaxAge.
