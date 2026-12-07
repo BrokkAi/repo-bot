@@ -96,6 +96,9 @@ type ReleaseConfig struct {
 	InitialRef string `json:"initial_ref,omitempty"`
 	// Attempts bounds publication attempts before the duty reports exhausted.
 	Attempts int `json:"attempts,omitempty"`
+	// Timeout bounds one release attempt, including the publish workflow.
+	// Zero means the engine's default.
+	Timeout Duration `json:"timeout,omitempty"`
 	// JobMaxAge bounds how long a pending release may retry across restarts.
 	// Past it the duty starts over from the branch instead of resuming a
 	// target frozen before a later release landed.

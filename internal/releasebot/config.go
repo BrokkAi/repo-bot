@@ -85,9 +85,11 @@ func DefaultConfig() Config {
 		InstructionFiles: []string{"AGENTS.md", "RELEASING.md", "RELEASE.md", "CONTRIBUTING.md"},
 		Agent:            AgentConfig{Command: []string{"codex-acp"}}, GitHub: GitHubConfig{Host: "github.com"},
 		Poll: Duration(5 * time.Minute), Daily: Duration(24 * time.Hour), MinimumGap: Duration(2 * time.Hour), Quiet: Duration(15 * time.Minute), BurstWindow: Duration(2 * time.Hour), Burst: 5,
-		Timeout: Duration(2 * time.Hour), VerificationTimeout: Duration(30 * time.Minute), RetryDelay: Duration(15 * time.Minute),
-		// Ten attempts at two hours each plus their retry delays is under a
-		// day and a half, so a job older than this is not making progress.
+		// A publish cycle with macOS builds runs about 75 minutes on its own,
+		// before the preparation and PR checks in the same attempt.
+		Timeout: Duration(4 * time.Hour), VerificationTimeout: Duration(30 * time.Minute), RetryDelay: Duration(15 * time.Minute),
+		// Ten attempts at four hours each plus their retry delays is under two
+		// days, so a job older than this is not making progress.
 		JobMaxAge: Duration(48 * time.Hour),
 		// A release that fails is worth many attempts: the point of the duty is
 		// that a release goes out. A failure that never clears still stops, and

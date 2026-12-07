@@ -51,6 +51,9 @@ func releaseConfig(cfg Config) (releasebot.Config, bool) {
 	if enabled.Attempts > 0 {
 		rc.Attempts = enabled.Attempts
 	}
+	if enabled.Timeout > 0 {
+		rc.Timeout = releasebot.Duration(enabled.Timeout)
+	}
 	if enabled.JobMaxAge > 0 {
 		rc.JobMaxAge = releasebot.Duration(enabled.JobMaxAge)
 	}
