@@ -186,3 +186,28 @@ func TestDropAndPruneRemoveOnlyEphemeralWorkspaces(t *testing.T) {
 		t.Fatalf("Git still registers a removed workspace:\n%s", list)
 	}
 }
+
+func TestPruneClearsARegistrationWhoseDirectoryIsGone(t *testing.T) {
+	repo, revisions := gitRepo(t)
+	manager := New(filepath.Join(t.TempDir(), "workspaces"), repo)
+	ctx := context.Background()
+	lease, err := manager.Acquire(ctx, Health, "gone", revisions[0], Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a crash or an external rm: the Git registration survives the
+	// directory that named it.
+	if err := os.RemoveAll(lease.Dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Prune(ctx, Health); err != nil {
+		t.Fatal(err)
+	}
+	list, err := manager.git(ctx, repo, "worktree", "list", "--porcelain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(list, lease.Dir) {
+		t.Fatalf("prune left an orphaned registration:\n%s", list)
+	}
+}

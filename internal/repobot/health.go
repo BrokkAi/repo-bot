@@ -251,7 +251,9 @@ func repairAt(ctx context.Context, cfg Config, revision, prompt, message string,
 		// attempt was canceled, but not forever.
 		dropCtx, dropCancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer dropCancel()
-		_ = workspaces.Drop(dropCtx, lease)
+		if err := workspaces.Drop(dropCtx, lease); err != nil && log != nil {
+			log.Warn("Could not remove repair workspace", "workspace", lease.Dir, "error", err)
+		}
 	}()
 	work := clone
 	work.config.Directory = lease.Dir

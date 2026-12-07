@@ -143,6 +143,17 @@ func (m *Manager) create(ctx context.Context, lease Lease) (Lease, error) {
 	if err := os.MkdirAll(filepath.Dir(lease.Dir), 0700); err != nil {
 		return Lease{}, err
 	}
+	created := false
+	defer func() {
+		if created {
+			return
+		}
+		// A worktree that was created but could not be verified or recorded
+		// must not survive as an unowned directory.
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		_ = m.remove(cleanupCtx, lease.Dir)
+	}()
 	if _, err := m.git(ctx, m.Repo, "worktree", "add", "--detach", "--", lease.Dir, lease.Revision); err != nil {
 		return Lease{}, fmt.Errorf("create workspace %s: %w", lease.Dir, err)
 	}
@@ -156,6 +167,7 @@ func (m *Manager) create(ctx context.Context, lease Lease) (Lease, error) {
 	if err := writeOwner(ownerPath(lease.Dir), owner{Kind: lease.Kind, ID: lease.ID, Revision: lease.Revision, Created: time.Now().UTC()}); err != nil {
 		return Lease{}, err
 	}
+	created = true
 	return lease, nil
 }
 
@@ -203,10 +215,12 @@ func (m *Manager) remove(ctx context.Context, dir string) error {
 }
 
 // Prune removes every workspace of the given ephemeral kinds. Call it before
-// starting duties: an ephemeral workspace is never part of a durable job.
+// starting duties: an ephemeral workspace is never part of a durable job. One
+// stubborn directory does not stop the rest from being cleaned.
 func (m *Manager) Prune(ctx context.Context, kinds ...Kind) error {
 	mu.Lock()
 	defer mu.Unlock()
+	var errs []error
 	for _, kind := range kinds {
 		dir := filepath.Join(m.Root, string(kind))
 		entries, err := os.ReadDir(dir)
@@ -214,20 +228,32 @@ func (m *Manager) Prune(ctx context.Context, kinds ...Kind) error {
 			continue
 		}
 		if err != nil {
-			return err
+			errs = append(errs, err)
+			continue
 		}
 		for _, entry := range entries {
 			name := entry.Name()
 			if strings.HasSuffix(name, ".owner.json") {
-				_ = os.Remove(filepath.Join(dir, name))
+				if err := os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+					errs = append(errs, err)
+				}
 				continue
 			}
 			if err := m.remove(ctx, filepath.Join(dir, name)); err != nil {
-				return err
+				errs = append(errs, err)
 			}
 		}
 	}
-	return nil
+	// A crash can leave a Git registration whose directory is already gone.
+	// One prune at the end clears those without touching a live worktree.
+	if _, err := os.Stat(m.Repo); err == nil {
+		if _, pruneErr := m.git(ctx, m.Repo, "worktree", "prune"); pruneErr != nil {
+			errs = append(errs, pruneErr)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
 }
 
 func (m *Manager) git(ctx context.Context, dir string, args ...string) (string, error) {

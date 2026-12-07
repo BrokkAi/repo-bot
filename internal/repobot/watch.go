@@ -54,6 +54,10 @@ func watch(ctx context.Context, cfg Config, log *slog.Logger, once bool, release
 	if err := workspaceManager(cfg).Prune(ctx, workspace.Health, workspace.ReleaseRepair); err != nil && log != nil {
 		log.Warn("Could not prune old job workspaces", "error", err)
 	}
+	// Older builds derived per-duty directories from the managed checkout.
+	// They are not part of the job-workspace model and are discarded on the
+	// first run of this build.
+	removeLegacyWorkspaces(ctx, cfg, log)
 	saved, err := ReadState(cfg)
 	if err != nil {
 		return err
