@@ -193,7 +193,9 @@ func TestRunResolvesBranchBeforeReadingAndSavingState(t *testing.T) {
 	}
 	cfg.Branch = "main"
 	saved, err := ReadState(cfg)
-	if err != nil || saved == nil || saved.Branch != "main" || saved.VainCompare != "v1.0.0" || saved.Attempts != 0 {
+	// Pending checks do not clear a spent budget: the failure may still be
+	// found on a commit behind the pending head.
+	if err != nil || saved == nil || saved.Branch != "main" || saved.VainCompare != "v1.0.0" || saved.Attempts != 2 {
 		t.Fatalf("resolved branch state = %+v, error = %v", saved, err)
 	}
 	if n := requestsMatching(requests(), "/compare/v1.0.0..."); n != 1 {
