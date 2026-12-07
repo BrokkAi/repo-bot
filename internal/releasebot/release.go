@@ -471,6 +471,7 @@ func (e *engine) resume(ctx context.Context, s *State) error {
 		return fmt.Errorf("%w; last failure: %s", ErrRetryBudgetExhausted, j.Failure)
 	}
 	j.Tries++
+	j.AttemptStarted = e.now().UTC()
 	j.Interruption = ""
 	j.SetupFailure = ""
 	j.RetryAt = e.now().Add(time.Duration(e.config.RetryDelay))
@@ -497,6 +498,7 @@ func (e *engine) resume(ctx context.Context, s *State) error {
 	if errors.Is(ctx.Err(), context.Canceled) {
 		return e.interrupted(ctx, s, true)
 	}
+	j.AttemptStarted = time.Time{}
 	var setup *agentSetupError
 	if errors.As(err, &setup) {
 		j.Tries--
@@ -511,6 +513,7 @@ func (e *engine) resume(ctx context.Context, s *State) error {
 	if len(detail) > 64<<10 {
 		detail = detail[len(detail)-(64<<10):]
 	}
+	j.AttemptStarted = time.Time{}
 	j.Failure = detail
 	j.RetryAt = e.now().Add(time.Duration(e.config.RetryDelay))
 	if saveErr := e.save(s); saveErr != nil {
@@ -539,6 +542,7 @@ func (e *engine) interrupted(ctx context.Context, s *State, refund bool) error {
 	if refund {
 		s.Job.Tries--
 	}
+	s.Job.AttemptStarted = time.Time{}
 	s.Job.Interruption = context.Cause(ctx).Error()
 	s.Job.RetryAt = time.Time{}
 	if err := e.save(s); err != nil {

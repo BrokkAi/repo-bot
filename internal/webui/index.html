@@ -139,7 +139,8 @@ a:hover { text-decoration: underline; }
       <div class="fact"><div class="label">Phase</div><div class="value small" id="release-phase">—</div></div>
       <div class="fact"><div class="label">Work branch</div><div class="value small" id="release-work-branch">—</div></div>
       <div class="fact"><div class="label">Attempts</div><div class="value small" id="release-attempts">—</div></div>
-      <div class="fact"><div class="label">Started</div><div class="value small" id="release-started">—</div></div>
+      <div class="fact"><div class="label">Job started</div><div class="value small" id="release-started">—</div></div>
+      <div class="fact" id="release-attempt-started-fact" hidden><div class="label">Attempt started</div><div class="value small" id="release-attempt-started">—</div></div>
       <div class="fact" id="release-released-fact" hidden><div class="label">Released</div><div class="value small" id="release-released">—</div></div>
       <div class="fact" id="release-retry-fact" hidden><div class="label">Next attempt</div><div class="value small" id="release-retry">—</div></div>
     </div>
@@ -239,7 +240,7 @@ a:hover { text-decoration: underline; }
     if (release.tries) {
       parts.push(release.max_tries ? "attempt " + release.tries + "/" + release.max_tries : "attempt " + release.tries);
     }
-    const running = elapsed(release.started);
+    const running = elapsed(release.attempt_started);
     if (running) parts.push(running);
     return parts.join(" · ");
   }
@@ -285,6 +286,8 @@ a:hover { text-decoration: underline; }
     setText("release-work-branch", release.work_branch);
     setText("release-attempts", release.tries ? release.tries + (release.max_tries ? " / " + release.max_tries : "") : "");
     setText("release-started", startedLabel(release));
+    $("release-attempt-started-fact").hidden = !hasTime(release.attempt_started);
+    setText("release-attempt-started", hasTime(release.attempt_started) ? startedLabel({ started: release.attempt_started }) : "");
     $("release-released-fact").hidden = !hasTime(release.released_at);
     setText("release-released", hasTime(release.released_at) ? when(release.released_at) : "");
     $("release-retry-fact").hidden = !hasTime(release.retry_at);
@@ -361,7 +364,8 @@ a:hover { text-decoration: underline; }
     $("release-detail").textContent = releaseLabel(release);
     $("release-detail").title = [
       release.detail,
-      hasTime(release.started) ? "started " + when(release.started) : "",
+      hasTime(release.started) ? "job started " + when(release.started) : "",
+      hasTime(release.attempt_started) ? "attempt started " + when(release.attempt_started) : "",
     ].filter(Boolean).join(" · ");
     renderRelease(release);
 

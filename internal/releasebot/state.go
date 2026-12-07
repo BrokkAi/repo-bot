@@ -21,9 +21,13 @@ type Result struct {
 	Plan   *PublicationPlan `json:"plan,omitempty"`
 }
 type Job struct {
-	Target           string           `json:"target"`
-	WorkBranch       string           `json:"work_branch,omitempty"`
-	Started          time.Time        `json:"started"`
+	Target     string    `json:"target"`
+	WorkBranch string    `json:"work_branch,omitempty"`
+	Started    time.Time `json:"started"`
+	// AttemptStarted is when the current agent attempt began. It is cleared
+	// when the attempt ends. Started above is the job's age and deliberately
+	// survives restarts, because it bounds JobMaxAge.
+	AttemptStarted   time.Time        `json:"attempt_started,omitempty"`
 	Tries            int              `json:"tries"`
 	RetryAt          time.Time        `json:"retry_at"`
 	Failure          string           `json:"failure,omitempty"`
