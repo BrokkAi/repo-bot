@@ -73,6 +73,24 @@ tr:last-child td { border-bottom: 0; }
 .mono { word-break: break-all; }
 .muted { color: var(--muted); font-size: 11px; }
 .release-link { margin: 12px 0 0; font-size: 12.5px; }
+#release-progress-wrap { margin-top: 16px; }
+.progress-head { display: flex; justify-content: space-between; gap: 12px; color: var(--muted); font-size: 12px; margin-bottom: 6px; }
+.progress-bar { height: 8px; background: var(--panel-2); border: 1px solid var(--border); border-radius: 999px; overflow: hidden; }
+.progress-fill { height: 100%; width: 0; background: var(--blue); transition: width .3s ease; }
+.progress-fill.done { background: var(--green); }
+.progress-fill.failed { background: var(--red); }
+.progress-steps { margin-top: 10px; display: grid; gap: 3px; }
+.progress-step { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 10px; align-items: baseline; padding: 4px 6px; border-radius: 5px; font-size: 12.5px; }
+.progress-step:nth-child(odd) { background: color-mix(in srgb, var(--panel-2) 55%, transparent); }
+.progress-step.subgroup { padding-left: 20px; font-size: 12px; }
+.progress-name { overflow-wrap: anywhere; }
+.progress-status { font-size: 10px; text-transform: uppercase; letter-spacing: .5px; color: var(--muted); }
+.progress-status.done { color: var(--green); }
+.progress-status.running { color: var(--blue); }
+.progress-status.failed { color: var(--red); }
+.progress-status.interrupted, .progress-status.skipped { color: var(--yellow); }
+.progress-time { color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.progress-detail { grid-column: 1 / -1; color: var(--muted); font-size: 11px; }
 #release-detail-wrap { margin-top: 14px; }
 .output-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 16px 0 8px; }
 .output-head .label { margin-bottom: 0; }
@@ -144,6 +162,11 @@ a:hover { text-decoration: underline; }
       <div class="fact" id="release-released-fact" hidden><div class="label">Released</div><div class="value small" id="release-released">—</div></div>
       <div class="fact" id="release-retry-fact" hidden><div class="label">Next attempt</div><div class="value small" id="release-retry">—</div></div>
     </div>
+    <div id="release-progress-wrap" hidden>
+      <div class="progress-head"><span id="release-progress-label">—</span><span id="release-progress-percent">0%</span></div>
+      <div class="progress-bar"><div class="progress-fill" id="release-progress-fill"></div></div>
+      <div class="progress-steps" id="release-progress-steps"></div>
+    </div>
     <div class="release-link" id="release-link-wrap" hidden><a id="release-link" target="_blank" rel="noreferrer noopener">Open release</a></div>
     <div id="release-detail-wrap" hidden>
       <div class="label">Detail</div>
@@ -206,17 +229,63 @@ a:hover { text-decoration: underline; }
     return date.toLocaleString();
   }
 
-  function elapsed(value) {
-    if (!value) return "";
-    const date = new Date(value);
-    if (Number.isNaN(date.getTime()) || date.getUTCFullYear() < 2000) return "";
-    const seconds = Math.max(0, Math.floor((Date.now() - date.getTime()) / 1000));
+  function formatDuration(seconds) {
     if (seconds < 60) return seconds + "s";
     const minutes = Math.floor(seconds / 60);
     if (minutes < 60) return minutes + "m";
     const hours = Math.floor(minutes / 60);
     if (hours < 48) return hours + "h " + (minutes % 60) + "m";
     return Math.floor(hours / 24) + "d " + (hours % 24) + "h";
+  }
+
+  function duration(start, end) {
+    if (!hasTime(start)) return "";
+    const from = new Date(start).getTime();
+    const to = hasTime(end) ? new Date(end).getTime() : Date.now();
+    if (Number.isNaN(from) || Number.isNaN(to) || to < from) return "";
+    return formatDuration(Math.max(0, Math.floor((to - from) / 1000)));
+  }
+
+  function elapsed(value) {
+    return duration(value, null);
+  }
+
+  function renderProgress(release) {
+    const progress = release.progress;
+    $("release-progress-wrap").hidden = !progress || !progress.total;
+    if (!progress || !progress.total) return;
+    const remaining = Math.max(0, progress.total - progress.completed);
+    setText("release-progress-label", progress.completed + " of " + progress.total + " tasks complete · " + remaining + " remaining");
+    setText("release-progress-percent", (progress.percent || 0) + "%");
+    const fill = $("release-progress-fill");
+    fill.style.width = Math.max(0, Math.min(100, progress.percent || 0)) + "%";
+    fill.className = "progress-fill" + (progress.percent >= 100 ? " done" : "");
+    const list = $("release-progress-steps");
+    list.textContent = "";
+    let failed = false;
+    for (const step of progress.steps || []) {
+      const row = document.createElement("div");
+      row.className = "progress-step" + (step.group ? " subgroup" : "");
+      const name = document.createElement("span");
+      name.className = "progress-name";
+      name.textContent = step.name || "";
+      const status = document.createElement("span");
+      status.className = "progress-status " + (step.status || "pending");
+      status.textContent = step.status || "pending";
+      const time = document.createElement("span");
+      time.className = "progress-time";
+      time.textContent = duration(step.started, step.finished);
+      row.append(name, status, time);
+      if (step.detail) {
+        const detail = document.createElement("span");
+        detail.className = "progress-detail";
+        detail.textContent = step.detail;
+        row.append(detail);
+      }
+      if (step.status === "failed") failed = true;
+      list.appendChild(row);
+    }
+    if (failed) fill.className = "progress-fill failed";
   }
 
   function hasTime(value) {
@@ -286,6 +355,7 @@ a:hover { text-decoration: underline; }
     setText("release-work-branch", release.work_branch);
     setText("release-attempts", release.tries ? release.tries + (release.max_tries ? " / " + release.max_tries : "") : "");
     setText("release-started", startedLabel(release));
+    renderProgress(release);
     $("release-attempt-started-fact").hidden = !hasTime(release.attempt_started);
     setText("release-attempt-started", hasTime(release.attempt_started) ? startedLabel({ started: release.attempt_started }) : "");
     $("release-released-fact").hidden = !hasTime(release.released_at);
@@ -414,6 +484,7 @@ a:hover { text-decoration: underline; }
     $("release-detail").textContent = releaseLabel(release);
     $("release-started").textContent = startedLabel(release) || "—";
     $("release-output-meta").textContent = outputAgeLabel(release);
+    renderProgress(release);
   }, 10000);
 
   function connect() {

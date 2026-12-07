@@ -59,8 +59,10 @@ type ReleaseStatus struct {
 	Started        time.Time `json:"started,omitempty"`
 	AttemptStarted time.Time `json:"attempt_started,omitempty"`
 	RetryAt        time.Time `json:"retry_at,omitempty"`
-	WorkBranch     string    `json:"work_branch,omitempty"`
-	ReleasedAt     time.Time `json:"released_at,omitempty"`
+	// Progress is the pending job's phases and publishability checks.
+	Progress   *releasebot.ProgressReport `json:"progress,omitempty"`
+	WorkBranch string                     `json:"work_branch,omitempty"`
+	ReleasedAt time.Time                  `json:"released_at,omitempty"`
 	// Output is the visible end of the newest release agent session, and
 	// OutputUpdated is when that transcript last changed. Both disappear when
 	// no release job is pending.
@@ -257,6 +259,7 @@ func releaseStatusFor(ctx context.Context, cfg Config, head string) *ReleaseStat
 		}
 		status.Started = state.Job.Started
 		status.AttemptStarted = state.Job.AttemptStarted
+		status.Progress = state.ProgressReport()
 		status.WorkBranch = state.Job.WorkBranch
 		status.Phase = state.Job.Phase
 		status.RetryAt = state.Job.RetryAt

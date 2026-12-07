@@ -148,6 +148,9 @@ func TestStatusSnapshotReportsAPendingRelease(t *testing.T) {
 	if status.Release.Phase != "validating" || status.Release.MaxTries != 4 {
 		t.Fatalf("release phase/attempts = %+v", status.Release)
 	}
+	if status.Release.Progress == nil || status.Release.Progress.Total == 0 {
+		t.Fatalf("release progress is missing: %+v", status.Release.Progress)
+	}
 	if len(status.Release.Output) != 2 || status.Release.Output[1].Text != "Verifying the tag." {
 		t.Fatalf("release output = %+v", status.Release.Output)
 	}
