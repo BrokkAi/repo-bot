@@ -19,6 +19,25 @@ type checkReader interface {
 	checks(context.Context, string) (Checks, error)
 }
 
+// historyReader lists recent branch commits and their combined verdicts. It
+// lets the duty find a failure that is newer than the pending head.
+type historyReader interface {
+	branchHistory(context.Context, string, string) ([]historyNode, string, bool, error)
+}
+
+// headReader reports the current branch head, which is the only revision that
+// can prove a repair is no longer needed on a moving branch.
+type headReader interface {
+	head(context.Context) (Inventory, error)
+}
+
+// failureHistory is what the GitHub client provides: the checks of a revision
+// plus the recent history and the current head.
+type failureHistory interface {
+	checkReader
+	historyReader
+}
+
 // Branch health states. "repaired" means this run published a commit; the next
 // inventory is what proves the branch actually recovered.
 const (
@@ -39,26 +58,53 @@ func assess(ctx context.Context, cfg Config, verdict checkReader, agent Agent, h
 	if err != nil {
 		return nil, err
 	}
-	checks, err := verdict.checks(ctx, head)
+	headChecks, err := verdict.checks(ctx, head)
 	if err != nil {
 		return nil, fmt.Errorf("read branch checks: %w", err)
 	}
-	health := &BranchHealth{State: checks.State, Head: head}
-	for _, c := range checks.Failing {
+	health := &BranchHealth{State: headChecks.State, Head: head}
+	for _, c := range headChecks.Failing {
 		health.Failing = append(health.Failing, c.Name)
 	}
 	saved, err := ReadState(cfg)
 	if err != nil {
 		return nil, err
 	}
-	if checks.State != healthRed {
-		// The branch is not failing, so nothing is owed on this revision and an
-		// older revision's spent budget is no longer anyone's business.
+	// A green head resolves every older failure.
+	if headChecks.State == healthGreen {
 		if saved != nil && saved.Head != "" {
 			if err := updateState(cfg, forget); err != nil {
 				return nil, err
 			}
 		}
+		return health, nil
+	}
+	// On a moving branch the head is usually pending while the last known
+	// failure is on a commit behind it. A pull request can repair that commit
+	// without waiting for the head to stand still, so find it.
+	checks := headChecks
+	revision := head
+	if headChecks.State != healthRed && cfg.RepairMode == "pr" {
+		if history, ok := verdict.(failureHistory); ok {
+			failed, failedChecks, found, err := newestFailedCommit(ctx, history, cfg.Branch, head, log)
+			if err != nil {
+				return nil, err
+			}
+			if found {
+				checks = failedChecks
+				revision = failed
+				health.State = healthRed
+				health.Failing = nil
+				for _, c := range checks.Failing {
+					health.Failing = append(health.Failing, c.Name)
+				}
+				health.Detail = fmt.Sprintf("The branch head %s is %s; repairing the newest failed commit %s.", short(head), headChecks.State, short(failed))
+			}
+		}
+	}
+	if checks.State != healthRed {
+		// Pending or unreported: keep any budget for a failure that may still
+		// be found behind the head. Only a green head clears it.
 		return health, nil
 	}
 	if cfg.InventoryOnly() {
@@ -71,6 +117,14 @@ func assess(ctx context.Context, cfg Config, verdict checkReader, agent Agent, h
 		attempts = saved.Attempts
 	}
 	health.Attempts = attempts
+	// An open pull request is the durable work item. Do not spend another
+	// agent attempt rewriting it on every observation of a moving branch.
+	if url := openRepairPR(ctx, cfg, signature); url != "" {
+		health.State = healthPending
+		health.Pushed = url
+		health.Detail = "An open repair pull request is waiting: " + url
+		return health, nil
+	}
 	if attempts >= cfg.MaxRepairs {
 		health.State = healthUnrepairable
 		failing := strings.Join(names(checks.Failing), ", ")
@@ -87,15 +141,25 @@ func assess(ctx context.Context, cfg Config, verdict checkReader, agent Agent, h
 	health.Attempts = attempts
 	// The budget is spent before the agent starts. An attempt that crashes the
 	// process still cost the repository an agent run, and must not be free.
-	if err := updateState(cfg, attempt(head, signature, attempts, "", "")); err != nil {
+	if err := updateState(cfg, attempt(revision, signature, attempts, "", "")); err != nil {
 		return nil, err
 	}
-	pushed, failure := repair(ctx, cfg, checks, head, signature, agent, log, repairGuardFor(verdict, signature, cfg.RepairMode != "pr"))
+	guard := repairGuardFor(verdict, signature, true)
+	if cfg.RepairMode == "pr" {
+		if heads, ok := verdict.(headReader); ok {
+			// A pull request keeps its revision. Only the current head can
+			// prove the failure is gone.
+			guard = headResolutionGuard(verdict, heads, signature)
+		} else {
+			guard = repairGuardFor(verdict, signature, false)
+		}
+	}
+	pushed, failure := repair(ctx, cfg, checks, revision, signature, agent, log, guard)
 	if errors.Is(failure, errSuperseded) {
 		// The branch moved between the check read and the preflight. No agent
 		// ran, so this attempt is refunded; the next observation decides on the
 		// newer head.
-		if err := updateState(cfg, attempt(head, signature, attempts-1, "", errSuperseded.Error())); err != nil {
+		if err := updateState(cfg, attempt(revision, signature, attempts-1, "", errSuperseded.Error())); err != nil {
 			return nil, err
 		}
 		health.Attempts = attempts - 1
@@ -110,7 +174,7 @@ func assess(ctx context.Context, cfg Config, verdict checkReader, agent Agent, h
 		if health.Detail == failure.Error() || health.Detail == "" {
 			health.Detail = "The repair was abandoned because the branch no longer needs it."
 		}
-		if err := updateState(cfg, attempt(head, signature, attempts, "", health.Detail)); err != nil {
+		if err := updateState(cfg, attempt(revision, signature, attempts, "", health.Detail)); err != nil {
 			return nil, err
 		}
 		return health, nil
@@ -120,21 +184,21 @@ func assess(ctx context.Context, cfg Config, verdict checkReader, agent Agent, h
 		// agent did run, so the attempt is spent, but nothing built on the old
 		// revision may be published.
 		health.Detail = "A newer branch head superseded this repair before it could be published."
-		if err := updateState(cfg, attempt(head, signature, attempts, "", health.Detail)); err != nil {
+		if err := updateState(cfg, attempt(revision, signature, attempts, "", health.Detail)); err != nil {
 			return nil, err
 		}
 		return health, nil
 	}
 	if errors.Is(failure, errSupersededLate) {
 		health.Detail = "A newer branch head superseded the verified repair; nothing was published."
-		if err := updateState(cfg, attempt(head, signature, attempts, "", health.Detail)); err != nil {
+		if err := updateState(cfg, attempt(revision, signature, attempts, "", health.Detail)); err != nil {
 			return nil, err
 		}
 		return health, nil
 	}
 	if failure != nil {
 		health.Detail = truncate(failure.Error(), 2000)
-		if err := updateState(cfg, attempt(head, signature, attempts, "", health.Detail)); err != nil {
+		if err := updateState(cfg, attempt(revision, signature, attempts, "", health.Detail)); err != nil {
 			return nil, err
 		}
 		if rejectedByProtection(failure) {
@@ -146,17 +210,96 @@ func assess(ctx context.Context, cfg Config, verdict checkReader, agent Agent, h
 	}
 	if pushed == "" {
 		health.Detail = "The agent left the branch unchanged; nothing was published."
-		if err := updateState(cfg, attempt(head, signature, attempts, "", health.Detail)); err != nil {
+		if err := updateState(cfg, attempt(revision, signature, attempts, "", health.Detail)); err != nil {
 			return nil, err
 		}
 		return health, nil
 	}
 	health.State = healthRepaired
 	health.Pushed = pushed
-	if err := updateState(cfg, attempt(head, signature, attempts, pushed, "")); err != nil {
+	if err := updateState(cfg, attempt(revision, signature, attempts, pushed, "")); err != nil {
 		return nil, err
 	}
 	return health, nil
+}
+
+// failedCommitPages bounds the history scan. Three pages is 300 commits, far
+// beyond a failure that is still worth repairing on a busy branch.
+const failedCommitPages = 3
+
+// failedCommitWindow bounds how old a red commit may be. A failure older than
+// this has almost certainly been superseded by later work.
+const failedCommitWindow = 24 * time.Hour
+
+// newestFailedCommit finds the newest commit whose combined verdict is FAILURE,
+// stopping at a newer green commit because that means the branch recovered.
+// The head itself is skipped: the caller has already read its checks.
+func newestFailedCommit(ctx context.Context, reader failureHistory, branch, head string, log *slog.Logger) (string, Checks, bool, error) {
+	if branch == "" {
+		return "", Checks{}, false, nil
+	}
+	cursor := ""
+	for page := 0; page < failedCommitPages; page++ {
+		nodes, next, more, err := reader.branchHistory(ctx, branch, cursor)
+		if err != nil {
+			return "", Checks{}, false, err
+		}
+		for _, node := range nodes {
+			if !SHA(node.OID) || node.OID == head || node.Rollup == nil {
+				continue
+			}
+			if at, err := time.Parse(time.RFC3339, node.CommittedAt); err == nil && time.Since(at) > failedCommitWindow {
+				return "", Checks{}, false, nil
+			}
+			switch node.Rollup.State {
+			case "SUCCESS":
+				// Every commit newer than the failure has been passed; this one
+				// is green, so the branch recovered.
+				return "", Checks{}, false, nil
+			case "FAILURE":
+				checks, err := reader.checks(ctx, node.OID)
+				if err != nil {
+					return "", Checks{}, false, err
+				}
+				if checks.State != healthRed {
+					// The rollup and the check runs disagree (a re-run or a
+					// stale rollup). Wait for the check runs to settle instead
+					// of repairing a revision the API does not call red.
+					return "", Checks{}, false, nil
+				}
+				if log != nil {
+					log.Info("Found a failed commit behind the pending head", "commit", short(node.OID), "head", short(head), "failing", names(checks.Failing))
+				}
+				return node.OID, checks, true, nil
+			}
+		}
+		if !more || next == "" {
+			break
+		}
+		cursor = next
+	}
+	return "", Checks{}, false, nil
+}
+
+// headResolutionGuard keeps a pull-request repair alive while the head is
+// pending or failing, and abandons it only when the current head is green.
+// Unlike the exact-revision guard, a moving or differently failing head is not
+// enough to discard work that can still be reviewed and merged.
+func headResolutionGuard(verdict checkReader, heads headReader, signature string) repairGuard {
+	return func(ctx context.Context, _ string) (bool, string, error) {
+		inventory, err := heads.head(ctx)
+		if err != nil {
+			return false, "", err
+		}
+		checks, err := verdict.checks(ctx, inventory.Head)
+		if err != nil {
+			return false, "", err
+		}
+		if checks.State == healthGreen {
+			return false, fmt.Sprintf("The branch is now green at %s; the repair was abandoned.", short(inventory.Head)), nil
+		}
+		return true, "", nil
+	}
 }
 
 // forget clears what this workspace remembers about a failing revision.
@@ -355,6 +498,30 @@ func repairAt(ctx context.Context, cfg Config, revision, prompt, message string,
 		return "", fmt.Errorf("publish repair: %w", err)
 	}
 	return committed, nil
+}
+
+// openRepairPR returns the URL of an open pull request for this failure
+// signature. A lookup failure is not fatal: the caller falls back to starting a
+// new attempt, which will reuse the same branch if the PR is still open.
+func openRepairPR(ctx context.Context, cfg Config, signature string) string {
+	if cfg.RepairMode != "pr" || cfg.GitHubRepo() == "" || signature == "" {
+		return ""
+	}
+	branch := "repo-bot/repair-" + short(signature)
+	env := map[string]string{"GH_PROMPT_DISABLED": "1", "GH_PAGER": "cat"}
+	if cfg.GitHub.Host != "" {
+		env["GH_HOST"] = cfg.GitHub.Host
+	}
+	out, err := osrun.Run(ctx, "", env,
+		"gh", "pr", "list", "--repo", cfg.GitHubRepo(), "--head", branch, "--state", "open", "--json", "url", "--jq", ".[0].url")
+	if err != nil {
+		return ""
+	}
+	url := strings.TrimSpace(out)
+	if !strings.HasPrefix(url, "https://") {
+		return ""
+	}
+	return url
 }
 
 // repairGuardFor builds the guard for a branch failure. Green checks always make
