@@ -63,7 +63,7 @@ func TestReleaseDutyReportsNoPublicationWhenNothingIsUnreleased(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	report, err := shipRelease(context.Background(), cfg, nil)
+	report, err := shipRelease(context.Background(), cfg, nil, true)
 	if err != nil {
 		t.Fatalf("a released branch must not fail the run: %v", err)
 	}
@@ -98,7 +98,7 @@ func TestShipReleaseIsInertWhenDisabled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	report, err := shipRelease(context.Background(), cfg, nil)
+	report, err := shipRelease(context.Background(), cfg, nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}

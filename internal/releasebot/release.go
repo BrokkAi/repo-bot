@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/url"
 	"reflect"
+	"sort"
 	"strings"
 	"time"
 
@@ -188,7 +189,15 @@ func (e *engine) cycle(ctx context.Context, force bool) error {
 	}
 	e.state = s
 	if s.Job != nil {
-		return e.resume(ctx, s)
+		stale, err := e.supersede(ctx, s)
+		if err != nil {
+			return err
+		}
+		if !stale {
+			return e.resume(ctx, s)
+		}
+		// The dropped job's target is gone; start the next check from the
+		// branch as it is now instead of reusing anything that described it.
 	}
 	now := e.now().UTC()
 	head, err := e.git.releaseHead(ctx)
@@ -238,6 +247,13 @@ func (e *engine) cycle(ctx context.Context, force bool) error {
 		e.log.Info("monitoring", "unreleased_commits", total, "recent_commits", recent)
 		return nil
 	}
+	if e.config.SkipNewJobs {
+		// Freezing a target on a branch that is still checking or failing
+		// would ask the next attempt to release a commit the checks reject.
+		e.report(s, "waiting", "Waiting for branch checks before starting a release")
+		e.log.Info("release due but the branch checks do not allow a new target", "reason", reason, "target", head)
+		return nil
+	}
 	e.report(s, "preparing", "Preparing release workspace: "+reason)
 	if err := e.git.advance(ctx); err != nil {
 		return err
@@ -284,6 +300,88 @@ func (e *engine) onlyIgnoredChanges(ctx context.Context, s *State, total int, he
 	}
 	return changed > 0, nil
 }
+
+// supersede drops a pending job that no longer describes the repository. A job
+// goes stale two ways: it outlives JobMaxAge, or another publisher tagged a
+// commit it does not contain. Neither is an error — the next check starts from
+// the branch as it stands now — but resuming the old target would publish a
+// version the repository has already moved past.
+func (e *engine) supersede(ctx context.Context, s *State) (bool, error) {
+	j := s.Job
+	if j == nil {
+		return false, nil
+	}
+	reason := ""
+	if !j.Started.IsZero() && e.now().Sub(j.Started) > time.Duration(e.config.JobMaxAge) {
+		reason = fmt.Sprintf("pending job started %s", j.Started.UTC().Format(time.RFC3339))
+	}
+	if reason == "" {
+		reason = e.supersededByTag(ctx, j)
+	}
+	if reason == "" {
+		return false, nil
+	}
+	if e.log != nil {
+		e.log.Info("Dropping stale release job", "reason", reason, "target", j.Target, "phase", j.Phase, "tries", j.Tries)
+	}
+	s.Job = nil
+	if err := e.save(s); err != nil {
+		return false, err
+	}
+	e.report(s, "waiting", "Dropped stale release job: "+reason)
+	return true, nil
+}
+
+// supersededByTag names a tag on the branch that the pending job does not
+// contain. The job's own proposed tag is excluded: publication may already have
+// pushed it, and resume reconciles that case rather than dropping it.
+func (e *engine) supersededByTag(ctx context.Context, j *Job) string {
+	base := j.Target
+	if j.Plan != nil && j.Plan.Commit != "" {
+		base = j.Plan.Commit
+	}
+	if base == "" {
+		return ""
+	}
+	branch, err := e.git.resolve(ctx, e.git.branchRef())
+	if err != nil {
+		// Without the branch head the tag check cannot tell what is included;
+		// the age bound still limits the job.
+		return ""
+	}
+	tags, err := e.git.tagRefs(ctx)
+	if err != nil {
+		if e.log != nil {
+			e.log.Warn("Cannot list tags while checking a pending release", "error", err)
+		}
+		return ""
+	}
+	names := make([]string, 0, len(tags))
+	for name := range tags {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if j.Plan != nil && name == j.Plan.Tag {
+			continue
+		}
+		if j.Candidate != nil && name == j.Candidate.Tag {
+			continue
+		}
+		commit := tags[name]
+		if e.git.contains(ctx, branch, commit) != nil {
+			// A tag outside this branch says nothing about this release.
+			continue
+		}
+		if e.git.contains(ctx, base, commit) == nil {
+			// The job's baseline, or its prepared commit, already includes it.
+			continue
+		}
+		return fmt.Sprintf("tag %s is newer than the pending job", name)
+	}
+	return ""
+}
+
 func (e *engine) resume(ctx context.Context, s *State) error {
 	j := s.Job
 	if e.starting && legacySelectionFailure(j.Failure) {

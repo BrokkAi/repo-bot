@@ -185,6 +185,34 @@ func (g checkout) contains(ctx context.Context, descendant, ancestor string) err
 	return nil
 }
 
+// tagRefs lists the remote's tags as name -> commit. It asks the remote instead
+// of the local refs, so a tag published by another release process cannot hide
+// behind a stale local fetch.
+func (g checkout) tagRefs(ctx context.Context) (map[string]string, error) {
+	out, err := g.git(ctx, "ls-remote", "--tags", "origin")
+	if err != nil {
+		return nil, err
+	}
+	tags := map[string]string{}
+	for _, line := range strings.Split(out, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 2 || !strings.HasPrefix(fields[1], "refs/tags/") {
+			continue
+		}
+		name := strings.TrimPrefix(fields[1], "refs/tags/")
+		// An annotated tag lists both the tag object and its peeled commit;
+		// the peeled line is the one an ancestry test can use.
+		if strings.HasSuffix(name, "^{}") {
+			tags[strings.TrimSuffix(name, "^{}")] = fields[0]
+			continue
+		}
+		if _, seen := tags[name]; !seen {
+			tags[name] = fields[0]
+		}
+	}
+	return tags, nil
+}
+
 // releaseHead includes committed work left in the bot's checkout. Counting only
 // origin would hide those commits forever when the remote is already released.
 // A topic branch or detached HEAD is valid. Preparation reconciles divergence

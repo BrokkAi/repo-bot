@@ -48,6 +48,9 @@ func releaseConfig(cfg Config) (releasebot.Config, bool) {
 	if enabled.Attempts > 0 {
 		rc.Attempts = enabled.Attempts
 	}
+	if enabled.JobMaxAge > 0 {
+		rc.JobMaxAge = releasebot.Duration(enabled.JobMaxAge)
+	}
 	// A cadence field is only overridden when the operator set it, so the
 	// engine's defaults keep working for a configuration that names none.
 	if enabled.Daily > 0 {
@@ -92,6 +95,9 @@ func escalations(cfg Config) int {
 // escalation without a model or a remote. A nil field means the production
 // implementation.
 type releaseDuty struct {
+	// ready permits freezing a new release target. An existing job resumes
+	// either way; only a new job needs the branch's checks to allow it.
+	ready bool
 	// check performs one release check against the engine.
 	check func(context.Context, releasebot.Config, *slog.Logger) error
 	// repair publishes a fix for the reported failure, or an empty commit when
@@ -105,7 +111,9 @@ type releaseDuty struct {
 
 func (d releaseDuty) withDefaults() releaseDuty {
 	if d.check == nil {
+		ready := d.ready
 		d.check = func(ctx context.Context, rc releasebot.Config, log *slog.Logger) error {
+			rc.SkipNewJobs = !ready
 			return releasebot.RunWithAgent(ctx, rc, log, true, false, nil)
 		}
 	}
@@ -119,8 +127,36 @@ func (d releaseDuty) withDefaults() releaseDuty {
 }
 
 // shipRelease runs the release duty with the production implementation.
-func shipRelease(ctx context.Context, cfg Config, log *slog.Logger) (*botapi.ReleaseReport, error) {
-	return shipReleased(ctx, cfg, log, releaseDuty{})
+func shipRelease(ctx context.Context, cfg Config, log *slog.Logger, ready bool) (*botapi.ReleaseReport, error) {
+	return shipReleased(ctx, cfg, log, releaseDuty{ready: ready})
+}
+
+// releaseReady reports whether this observation may freeze a new release
+// target. A branch that is still checking, failing, or freshly repaired has no
+// verdict worth releasing. "unreported" means the repository defines no checks
+// at all, which is not evidence against a release.
+func releaseReady(health *BranchHealth) bool {
+	if health == nil {
+		return false
+	}
+	switch health.State {
+	case healthGreen, healthUnreported:
+		return true
+	default:
+		return false
+	}
+}
+
+// pendingRelease reports whether a release job already exists. Such a job keeps
+// its own bounded lifecycle on a branch whose checks would not start a new one:
+// the engine's attempt budget and its stale-job check end it, not this flag.
+func pendingRelease(cfg Config) bool {
+	rc, ok := releaseConfig(cfg)
+	if !ok {
+		return false
+	}
+	state, err := releasebot.ReadState(rc)
+	return err == nil && state != nil && state.Job != nil
 }
 
 // shipReleased runs the release duty: one release check, then a bounded number

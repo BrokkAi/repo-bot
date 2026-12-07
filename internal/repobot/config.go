@@ -96,6 +96,10 @@ type ReleaseConfig struct {
 	InitialRef string `json:"initial_ref,omitempty"`
 	// Attempts bounds publication attempts before the duty reports exhausted.
 	Attempts int `json:"attempts,omitempty"`
+	// JobMaxAge bounds how long a pending release may retry across restarts.
+	// Past it the duty starts over from the branch instead of resuming a
+	// target frozen before a later release landed.
+	JobMaxAge Duration `json:"job_max_age,omitempty"`
 	// Escalation is how many times a failed release is repaired and retried
 	// after the engine spends its own attempt budget. Zero means the default;
 	// the repair is the last resort, so it is worth several rounds.
