@@ -105,3 +105,43 @@ func TestRelocateWorktreeRefusesAnUnknownState(t *testing.T) {
 		t.Fatalf("unexpected result for an unknown workspace: %v", err)
 	}
 }
+
+func TestRelocateWorktreeAdoptsACheckoutWhoseStateWriteWasLost(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	old := f.engine.config.Directory
+	if err := f.engine.git.open(ctx); err != nil {
+		t.Fatal(err)
+	}
+	pendingState(t, f, &Job{Target: f.head, Started: f.now.Add(-time.Hour), Phase: "preflight", Tries: 1})
+	next := f.engine.config
+	next.Directory = filepath.Join(t.TempDir(), "workspaces", "release")
+	if moved, err := RelocateWorktree(ctx, next, old); err != nil || !moved {
+		t.Fatalf("initial relocation = %v, %v", moved, err)
+	}
+	// Simulate a crash after the worktree moved but before its state was saved:
+	// the state still names the old path, which is gone, while the destination
+	// is a valid checkout.
+	saved, err := ReadState(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved.Directory = old
+	if err := writeState(f.engine.config, saved); err != nil {
+		t.Fatal(err)
+	}
+	moved, err := RelocateWorktree(ctx, next, old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !moved {
+		t.Fatal("the completed move was not adopted")
+	}
+	adopted, err := ReadState(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if adopted == nil || adopted.Directory != next.Directory || adopted.Job == nil {
+		t.Fatalf("adopted state = %+v", adopted)
+	}
+}

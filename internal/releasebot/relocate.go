@@ -53,16 +53,42 @@ func RelocateWorktree(ctx context.Context, cfg Config, oldDirectory string) (boo
 	if s.Directory != oldDirectory {
 		return false, fmt.Errorf("release state belongs to %s, not %s", s.Directory, oldDirectory)
 	}
+	newExists := false
 	if _, err := os.Stat(cfg.Directory); err == nil {
-		return false, fmt.Errorf("release workspace %s already exists", cfg.Directory)
+		newExists = true
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return false, err
+	}
+	oldExists := false
+	if _, err := os.Stat(oldDirectory); err == nil {
+		oldExists = true
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
+	if newExists && oldExists {
+		return false, fmt.Errorf("both %s and %s exist; refusing to guess which is the release workspace", oldDirectory, cfg.Directory)
+	}
+	if newExists && !oldExists {
+		// The move finished but the state update did not (a crash between the
+		// two). Adopt the destination only when it is demonstrably this
+		// engine's checkout; otherwise a stale state could be pointed at an
+		// unrelated directory.
+		if err := (checkout{config: cfg}).open(ctx); err != nil {
+			return false, fmt.Errorf("adopt moved release workspace %s: %w", cfg.Directory, err)
+		}
+		s.Directory = cfg.Directory
+		if err := writeState(cfg, &s); err != nil {
+			return false, err
+		}
+		return true, nil
 	}
 	if err := os.MkdirAll(filepath.Dir(cfg.Directory), 0700); err != nil {
 		return false, err
 	}
-	if info, err := os.Stat(oldDirectory); err == nil {
-		if !info.IsDir() {
+	if oldExists {
+		if info, err := os.Stat(oldDirectory); err != nil {
+			return false, err
+		} else if !info.IsDir() {
 			return false, fmt.Errorf("release workspace %s is not a directory", oldDirectory)
 		}
 		gitMeta, err := os.Stat(filepath.Join(oldDirectory, ".git"))
@@ -86,8 +112,6 @@ func RelocateWorktree(ctx context.Context, cfg Config, oldDirectory string) (boo
 		default:
 			return false, fmt.Errorf("release workspace %s has no usable Git metadata: %w", oldDirectory, err)
 		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return false, err
 	}
 	// No other state names the workspace, so the move is the only change.
 	s.Directory = cfg.Directory
