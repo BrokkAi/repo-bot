@@ -554,7 +554,11 @@ func (e *engine) interrupted(ctx context.Context, s *State, refund bool) error {
 func (e *engine) verify(ctx context.Context, target string, r Result) error {
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(e.config.VerificationTimeout))
 	defer cancel()
-	if err := e.git.verify(ctx, target, r); err != nil {
+	workBranch := ""
+	if e.state != nil && e.state.Job != nil {
+		workBranch = e.state.Job.WorkBranch
+	}
+	if err := e.git.verifyBranch(ctx, target, r, workBranch); err != nil {
 		return err
 	}
 	if e.config.GitHubRepo() != "" {
