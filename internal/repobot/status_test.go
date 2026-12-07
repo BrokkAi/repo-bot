@@ -99,12 +99,14 @@ func TestStatusSnapshotReportsAPendingRelease(t *testing.T) {
 		t.Fatal(err)
 	}
 	started := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	attemptStarted := started.Add(45 * time.Minute)
 	target := strings.Repeat("a", 40)
 	prepared := strings.Repeat("b", 40)
 	state := map[string]any{
 		"format": 1, "remote": rc.Remote, "branch": rc.Branch, "directory": rc.Directory,
 		"job": map[string]any{
-			"target": target, "started": started.Format(time.RFC3339), "tries": 3, "phase": "validating",
+			"target": target, "started": started.Format(time.RFC3339),
+			"attempt_started": attemptStarted.Format(time.RFC3339), "tries": 3, "phase": "validating",
 			"failure": "publish failed", "work_branch": "brb/release-test",
 			"plan": map[string]any{"commit": prepared, "tag": "v1.2.3"},
 		},
@@ -133,6 +135,9 @@ func TestStatusSnapshotReportsAPendingRelease(t *testing.T) {
 	}
 	if !status.Release.Started.Equal(started) {
 		t.Fatalf("release started = %v, want %v", status.Release.Started, started)
+	}
+	if !status.Release.AttemptStarted.Equal(attemptStarted) {
+		t.Fatalf("release attempt started = %v, want %v", status.Release.AttemptStarted, attemptStarted)
 	}
 	if status.Release.WorkBranch != "brb/release-test" {
 		t.Fatalf("release work branch = %q", status.Release.WorkBranch)

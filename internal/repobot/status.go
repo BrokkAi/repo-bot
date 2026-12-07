@@ -47,17 +47,20 @@ type ReleaseStatus struct {
 	// Target is the frozen commit the pending job releases. Commit is the
 	// prepared publication commit while the job is pending, and the verified
 	// commit after it succeeds.
-	Target     string    `json:"target,omitempty"`
-	Commit     string    `json:"commit,omitempty"`
-	URL        string    `json:"url,omitempty"`
-	Detail     string    `json:"detail,omitempty"`
-	Phase      string    `json:"phase,omitempty"`
-	Tries      int       `json:"tries,omitempty"`
-	MaxTries   int       `json:"max_tries,omitempty"`
-	Started    time.Time `json:"started,omitempty"`
-	RetryAt    time.Time `json:"retry_at,omitempty"`
-	WorkBranch string    `json:"work_branch,omitempty"`
-	ReleasedAt time.Time `json:"released_at,omitempty"`
+	Target   string `json:"target,omitempty"`
+	Commit   string `json:"commit,omitempty"`
+	URL      string `json:"url,omitempty"`
+	Detail   string `json:"detail,omitempty"`
+	Phase    string `json:"phase,omitempty"`
+	Tries    int    `json:"tries,omitempty"`
+	MaxTries int    `json:"max_tries,omitempty"`
+	// Started is the age of the pending job; AttemptStarted is the current
+	// attempt. A restart begins a new attempt but does not reset the job.
+	Started        time.Time `json:"started,omitempty"`
+	AttemptStarted time.Time `json:"attempt_started,omitempty"`
+	RetryAt        time.Time `json:"retry_at,omitempty"`
+	WorkBranch     string    `json:"work_branch,omitempty"`
+	ReleasedAt     time.Time `json:"released_at,omitempty"`
 	// Output is the visible end of the newest release agent session, and
 	// OutputUpdated is when that transcript last changed. Both disappear when
 	// no release job is pending.
@@ -253,6 +256,7 @@ func releaseStatusFor(ctx context.Context, cfg Config, head string) *ReleaseStat
 			status.Status = "blocked"
 		}
 		status.Started = state.Job.Started
+		status.AttemptStarted = state.Job.AttemptStarted
 		status.WorkBranch = state.Job.WorkBranch
 		status.Phase = state.Job.Phase
 		status.RetryAt = state.Job.RetryAt

@@ -524,8 +524,10 @@ func TestDashboardShowsHowLongAReleaseStepHasRun(t *testing.T) {
 		`function elapsed(value)`,
 		`elapsed(live.since)`,
 		`elapsed(release.started)`,
+		`elapsed(release.attempt_started)`,
 		`"attempt " + release.tries`,
-		`"started " + when(release.started)`,
+		`"job started " + when(release.started)`,
+		`"attempt started " + when(release.attempt_started)`,
 		`release.work_branch`,
 		`setInterval(`,
 	} {

@@ -614,3 +614,22 @@ func TestRetryForRepairForcesAFreshPreparation(t *testing.T) {
 		t.Fatalf("repair context was lost: %+v", got.Job)
 	}
 }
+
+func TestAttemptStartIsRecordedDuringTheAttemptAndClearedAfter(t *testing.T) {
+	f := newFixture(t)
+	var seen time.Time
+	f.engine.agent = scriptedAgent(func(context.Context, string) (Result, error) {
+		seen = fixtureState(t, f).Job.AttemptStarted
+		return Result{}, errors.New("fixture failure")
+	})
+	if err := f.engine.cycle(context.Background(), false); err == nil {
+		t.Fatal("fixture should fail")
+	}
+	if seen.IsZero() {
+		t.Fatal("the current attempt start was not recorded before the agent ran")
+	}
+	s := fixtureState(t, f)
+	if s.Job == nil || !s.Job.AttemptStarted.IsZero() {
+		t.Fatalf("the finished attempt's start survived: %+v", s.Job)
+	}
+}
