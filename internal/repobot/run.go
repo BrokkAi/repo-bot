@@ -57,28 +57,32 @@ func Run(ctx context.Context, cfg Config, request Request, agent Agent, log *slo
 			return Result{Inventory: &inventory, SkipInventory: true}, err
 		}
 		gh.config = cfg
-		report(Progress{Phase: "checking", Task: "Reading checks on " + cfg.Branch})
-		health, err := assess(ctx, cfg, gh, agent, inventory.Head, log)
-		if err != nil {
-			return Result{Inventory: &inventory, SkipInventory: true}, err
-		}
-		result := Result{Inventory: &inventory, Health: health, SkipInventory: true}
-		// The release duty has its own repository discovery, so a watch that
-		// skips the inventory still ships a due release. A new job freezes the
-		// newest commit whose checks are green; a job already pending still
-		// resumes so it can finish, reconcile, or be dropped as stale.
+		result := Result{Inventory: &inventory, SkipInventory: true}
+		// The release duty runs before the health duty. Its target is the
+		// newest unreleased commit whose checks are green, so it does not need
+		// the branch to be healthy, and a long repair must not delay it.
 		pending := pendingRelease(cfg)
 		target := ""
 		if !pending {
-			target, err = releaseTarget(ctx, cfg, gh, inventory.Head, health)
+			target, err = releaseTarget(ctx, cfg, gh, inventory.Head)
 			if err != nil {
-				return Result{Inventory: &inventory, SkipInventory: true}, err
+				return result, err
 			}
 		}
+		var releaseErr error
 		if pending || target != "" {
-			result.Release, err = shipRelease(ctx, cfg, log, target)
+			result.Release, releaseErr = shipRelease(ctx, cfg, log, target)
 		}
-		return result, err
+		report(Progress{Phase: "checking", Task: "Reading checks on " + cfg.Branch})
+		health, err := assess(ctx, cfg, gh, agent, inventory.Head, log)
+		if err != nil {
+			return result, err
+		}
+		result.Health = health
+		if releaseErr != nil {
+			return result, releaseErr
+		}
+		return result, nil
 	}
 	report(Progress{Phase: "inventorying", Task: "Reading " + cfg.GitHubRepo()})
 	inventory, err := gh.snapshotSince(ctx, request.InventorySince, request.InventoryBranch)
@@ -105,31 +109,34 @@ func Run(ctx context.Context, cfg Config, request Request, agent Agent, log *slo
 			return Result{}, err
 		}
 	}
+	result := Result{Inventory: &inventory}
+	// The release duty runs before the health duty. Its target is the newest
+	// unreleased commit whose checks are green, so it does not need the branch
+	// to be healthy, and a long repair must not delay it.
+	pending := pendingRelease(cfg)
+	target := ""
+	if !pending {
+		target, err = releaseTarget(ctx, cfg, gh, inventory.Head)
+		if err != nil {
+			return result, err
+		}
+	}
+	var releaseErr error
+	if pending || target != "" {
+		result.Release, releaseErr = shipRelease(ctx, cfg, log, target)
+	}
 	report(Progress{Phase: "checking", Task: "Reading checks on " + cfg.Branch})
 	health, err := assess(ctx, cfg, gh, agent, inventory.Head, log)
 	if err != nil {
 		// The inventory is true whatever the health duty did, so it is reported
 		// rather than lost with the error.
-		return Result{Inventory: &inventory}, err
+		return result, err
 	}
-	result := Result{Inventory: &inventory, Health: health}
-	// The release duty runs last and on the resolved branch, so a repair this
-	// run published is a candidate for the release rather than a stale head.
-	// Its failure is reported alongside the observation, not instead of it.
-	// The engine still resumes a job that is already pending; a new job freezes
-	// the newest commit whose checks are green.
-	pending := pendingRelease(cfg)
-	target := ""
-	if !pending {
-		target, err = releaseTarget(ctx, cfg, gh, inventory.Head, health)
-		if err != nil {
-			return result, err
-		}
+	result.Health = health
+	if releaseErr != nil {
+		return result, releaseErr
 	}
-	if pending || target != "" {
-		result.Release, err = shipRelease(ctx, cfg, log, target)
-	}
-	return result, err
+	return result, nil
 }
 
 // ancestryCandidates is every revision whose release state this run can settle:

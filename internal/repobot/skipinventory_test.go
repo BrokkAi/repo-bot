@@ -64,8 +64,8 @@ func TestSkipInventoryRunResolvesTheDefaultBranch(t *testing.T) {
 	if result.Inventory == nil || result.Inventory.Branch != "main" || result.Inventory.DefaultBranch != "main" || result.Inventory.Head != headSHA {
 		t.Fatalf("inventory = %+v", result.Inventory)
 	}
-	if got := requestsMatching(requests(), "repos/acme/orchard"); got != 4 {
-		t.Fatalf("default-branch skip-inventory run made %d repository reads, want metadata, branch, checks and status: %v", got, requests())
+	if got := requestsMatching(requests(), "repos/acme/orchard"); got != 6 {
+		t.Fatalf("default-branch skip-inventory run made %d repository reads, want metadata, branch, and a checks/status pair for both the release target and the health verdict: %v", got, requests())
 	}
 	for _, endpoint := range requests() {
 		switch endpoint {

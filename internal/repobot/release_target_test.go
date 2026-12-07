@@ -1,7 +1,6 @@
 package repobot
 
 import (
-	"context"
 	"testing"
 	"time"
 )
@@ -35,17 +34,5 @@ func TestFirstGreenWithoutRollupIsNotProven(t *testing.T) {
 	nodes := []historyNode{{OID: "head", CommittedAt: "2026-12-07T08:00:00Z"}}
 	if got, done := firstGreen(nodes, time.Time{}); done || got != "" {
 		t.Fatalf("a commit with no checks must not be released: %q %t", got, done)
-	}
-}
-
-func TestReleaseTargetUsesAProvenHead(t *testing.T) {
-	for _, state := range []string{healthGreen, healthUnreported} {
-		got, err := releaseTarget(context.Background(), Config{}, githubClient{}, "abc123", &BranchHealth{State: state, Head: "abc123"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got != "abc123" {
-			t.Fatalf("releaseTarget(%s) = %q, want the head", state, got)
-		}
 	}
 }

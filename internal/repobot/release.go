@@ -141,8 +141,14 @@ const releaseHistoryPages = 30
 // releaseTarget is the newest unreleased commit whose checks are green. That
 // is what a release freezes, so a fast-moving or briefly failing branch does
 // not wait for the tip: it releases the last commit it actually proved.
-func releaseTarget(ctx context.Context, cfg Config, gh githubClient, head string, health *BranchHealth) (string, error) {
-	if health != nil && (health.State == healthGreen || health.State == healthUnreported) {
+func releaseTarget(ctx context.Context, cfg Config, gh githubClient, head string) (string, error) {
+	// A head that is green, or whose repository reports no checks at all, is
+	// its own proof; anything else needs the history search below.
+	headChecks, err := gh.checks(ctx, head)
+	if err != nil {
+		return "", err
+	}
+	if headChecks.State == healthGreen || headChecks.State == healthUnreported {
 		return head, nil
 	}
 	released := ""
