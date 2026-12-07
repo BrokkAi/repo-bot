@@ -3,6 +3,7 @@ package releasebot
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -124,5 +125,36 @@ func TestNewJobStartsAtTheProvedCommit(t *testing.T) {
 	}
 	if head := localGit(t, cfg.Directory, "rev-parse", "HEAD"); head != proved {
 		t.Fatalf("preparation started at %s, want %s", head, proved)
+	}
+}
+
+func TestNewJobDiscardsLeftoverEdits(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	f.engine.config.Triage = false
+	f.engine.agent = scriptedAgent(func(context.Context, string) (Result, error) {
+		return Result{}, errors.New("stop after the target was frozen")
+	})
+	if err := f.engine.git.open(ctx); err != nil {
+		t.Fatal(err)
+	}
+	proved := localGit(t, f.source, "rev-parse", "HEAD~1")
+	f.engine.config.Target = proved
+	cfg := f.engine.config
+	leftover := filepath.Join(cfg.Directory, "leftover")
+	writeTestFile(t, leftover, "stale preparation")
+	s := &State{Format: 1, Remote: cfg.Remote, Branch: cfg.Branch, Directory: cfg.Directory, Released: proved, ReleasedAt: f.now.Add(-25 * time.Hour)}
+	if err := writeState(cfg, s); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.engine.cycle(ctx, false); err != nil && !strings.Contains(err.Error(), "stop after") {
+		t.Fatal(err)
+	}
+	s = fixtureState(t, f)
+	if s.Job == nil || s.Job.Target != proved {
+		t.Fatalf("leftover edits blocked the new job: %+v", s.Job)
+	}
+	if _, err := os.Stat(leftover); !os.IsNotExist(err) {
+		t.Fatal("edits from an abandoned job survived into the new one")
 	}
 }

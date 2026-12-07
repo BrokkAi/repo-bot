@@ -240,6 +240,17 @@ func (g checkout) advance(ctx context.Context) error {
 	return g.advanceTo(ctx, head)
 }
 
+// discardWork drops uncommitted edits left by a job the engine no longer
+// owes. Commits are preserved: local work is still part of the next release,
+// but a preparation the engine abandoned must not block starting it.
+func (g checkout) discardWork(ctx context.Context) error {
+	if _, err := g.git(ctx, "reset", "--hard", "HEAD"); err != nil {
+		return err
+	}
+	_, err := g.git(ctx, "clean", "-fd")
+	return err
+}
+
 // advanceTo detaches this worktree at rev without touching a branch another
 // worktree may be using. A release starts here, at the commit whose checks
 // were green, not at a branch head that kept moving.

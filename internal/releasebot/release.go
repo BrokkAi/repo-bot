@@ -261,6 +261,11 @@ func (e *engine) cycle(ctx context.Context, force bool) error {
 		}
 	}
 	e.report(s, "preparing", "Preparing release workspace: "+reason)
+	// A new job starts from a clean checkout. Edits left behind by a job the
+	// engine dropped as stale would otherwise refuse the switch forever.
+	if err := e.git.discardWork(ctx); err != nil {
+		return err
+	}
 	if err := e.git.advanceTo(ctx, start); err != nil {
 		return err
 	}
