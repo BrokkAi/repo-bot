@@ -4,7 +4,10 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
+
+	"github.com/BrokkAi/repo-bot/internal/botapi"
 )
 
 // Request is what a caller asks for: the branch-health duty, the repository
@@ -22,6 +25,42 @@ type Request struct {
 	SinceHead string
 	// Commits are revisions Town still needs release ancestry for.
 	Commits []string
+}
+
+// concurrentDuties runs the release and health duties at the same time. They
+// own separate checkouts, state directories and locks, so the only shared
+// resource is the serialized progress reporter. Running them together means a
+// long repair never delays a release and a long release never hides a repair.
+func concurrentDuties(ctx context.Context, cfg Config, log *slog.Logger, gh githubClient, agent Agent, head string) (*botapi.ReleaseReport, *BranchHealth, error) {
+	pending := pendingRelease(cfg)
+	target := ""
+	if !pending {
+		var err error
+		if target, err = releaseTarget(ctx, cfg, gh, head); err != nil {
+			return nil, nil, err
+		}
+	}
+	var (
+		wg         sync.WaitGroup
+		release    *botapi.ReleaseReport
+		releaseErr error
+	)
+	if pending || target != "" {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			release, releaseErr = shipRelease(ctx, cfg, log, target)
+		}()
+	}
+	health, healthErr := assess(ctx, cfg, gh, agent, head, log)
+	wg.Wait()
+	if healthErr != nil {
+		return release, nil, healthErr
+	}
+	if releaseErr != nil {
+		return release, health, releaseErr
+	}
+	return release, health, nil
 }
 
 // Run observes the repository and, when the branch it covers is failing its
@@ -44,7 +83,16 @@ func Run(ctx context.Context, cfg Config, request Request, agent Agent, log *slo
 	if log == nil {
 		log = slog.Default()
 	}
-	report := observe(ctx)
+	// Both duties report progress from their own goroutine; serialize the
+	// reporter they share.
+	sink := observe(ctx)
+	var reportMu sync.Mutex
+	report := func(p Progress) {
+		reportMu.Lock()
+		defer reportMu.Unlock()
+		sink(p)
+	}
+	ctx = WithProgress(ctx, report)
 	gh := githubClient{config: cfg}
 	if request.SkipInventory {
 		inventory, err := gh.head(ctx)
@@ -58,31 +106,8 @@ func Run(ctx context.Context, cfg Config, request Request, agent Agent, log *slo
 		}
 		gh.config = cfg
 		result := Result{Inventory: &inventory, SkipInventory: true}
-		// The release duty runs before the health duty. Its target is the
-		// newest unreleased commit whose checks are green, so it does not need
-		// the branch to be healthy, and a long repair must not delay it.
-		pending := pendingRelease(cfg)
-		target := ""
-		if !pending {
-			target, err = releaseTarget(ctx, cfg, gh, inventory.Head)
-			if err != nil {
-				return result, err
-			}
-		}
-		var releaseErr error
-		if pending || target != "" {
-			result.Release, releaseErr = shipRelease(ctx, cfg, log, target)
-		}
-		report(Progress{Phase: "checking", Task: "Reading checks on " + cfg.Branch})
-		health, err := assess(ctx, cfg, gh, agent, inventory.Head, log)
-		if err != nil {
-			return result, err
-		}
-		result.Health = health
-		if releaseErr != nil {
-			return result, releaseErr
-		}
-		return result, nil
+		result.Release, result.Health, err = concurrentDuties(ctx, cfg, log, gh, agent, inventory.Head)
+		return result, err
 	}
 	report(Progress{Phase: "inventorying", Task: "Reading " + cfg.GitHubRepo()})
 	inventory, err := gh.snapshotSince(ctx, request.InventorySince, request.InventoryBranch)
@@ -110,33 +135,8 @@ func Run(ctx context.Context, cfg Config, request Request, agent Agent, log *slo
 		}
 	}
 	result := Result{Inventory: &inventory}
-	// The release duty runs before the health duty. Its target is the newest
-	// unreleased commit whose checks are green, so it does not need the branch
-	// to be healthy, and a long repair must not delay it.
-	pending := pendingRelease(cfg)
-	target := ""
-	if !pending {
-		target, err = releaseTarget(ctx, cfg, gh, inventory.Head)
-		if err != nil {
-			return result, err
-		}
-	}
-	var releaseErr error
-	if pending || target != "" {
-		result.Release, releaseErr = shipRelease(ctx, cfg, log, target)
-	}
-	report(Progress{Phase: "checking", Task: "Reading checks on " + cfg.Branch})
-	health, err := assess(ctx, cfg, gh, agent, inventory.Head, log)
-	if err != nil {
-		// The inventory is true whatever the health duty did, so it is reported
-		// rather than lost with the error.
-		return result, err
-	}
-	result.Health = health
-	if releaseErr != nil {
-		return result, releaseErr
-	}
-	return result, nil
+	result.Release, result.Health, err = concurrentDuties(ctx, cfg, log, gh, agent, inventory.Head)
+	return result, err
 }
 
 // ancestryCandidates is every revision whose release state this run can settle:
