@@ -156,10 +156,12 @@ func watch(ctx context.Context, cfg Config, log *slog.Logger, once bool, release
 			report(Progress{Phase: "complete", Task: "Observed " + short(o.Head)})
 		}
 		var startup *runner.SetupError
-		if errors.As(runErr, &startup) || ctx.Err() != nil {
-			if runErr != nil {
-				return runErr
-			}
+		if errors.As(runErr, &startup) {
+			return runErr
+		}
+		// A canceled observation kills whatever command was in flight; the
+		// signal is the cancellation, not a failure worth reporting.
+		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		if runErr != nil {
