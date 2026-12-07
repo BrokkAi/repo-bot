@@ -233,6 +233,17 @@ func (g checkout) releaseHead(ctx context.Context) (string, error) {
 }
 
 func (g checkout) advance(ctx context.Context) error {
+	head, err := g.releaseHead(ctx)
+	if err != nil {
+		return err
+	}
+	return g.advanceTo(ctx, head)
+}
+
+// advanceTo detaches this worktree at rev without touching a branch another
+// worktree may be using. A release starts here, at the commit whose checks
+// were green, not at a branch head that kept moving.
+func (g checkout) advanceTo(ctx context.Context, rev string) error {
 	status, err := g.git(ctx, "status", "--porcelain")
 	if err != nil {
 		return err
@@ -240,13 +251,9 @@ func (g checkout) advance(ctx context.Context) error {
 	if status != "" {
 		return errors.New("checkout has unfinished edits; refusing to overwrite them")
 	}
-	head, err := g.releaseHead(ctx)
-	if err != nil {
-		return err
-	}
 	// Move only this worktree's HEAD/index. Never reset or advance a local
 	// master/topic branch that another worktree might be using.
-	_, err = g.git(ctx, "switch", "--detach", head)
+	_, err = g.git(ctx, "switch", "--detach", rev)
 	return err
 }
 

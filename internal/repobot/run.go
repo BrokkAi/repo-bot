@@ -64,12 +64,19 @@ func Run(ctx context.Context, cfg Config, request Request, agent Agent, log *slo
 		}
 		result := Result{Inventory: &inventory, Health: health, SkipInventory: true}
 		// The release duty has its own repository discovery, so a watch that
-		// skips the inventory still ships a due release. Only a branch whose
-		// checks allow it may freeze a new target; a job already pending is
-		// still resumed so it can finish, reconcile, or be dropped as stale.
-		ready := releaseReady(health)
-		if ready || pendingRelease(cfg) {
-			result.Release, err = shipRelease(ctx, cfg, log, ready)
+		// skips the inventory still ships a due release. A new job freezes the
+		// newest commit whose checks are green; a job already pending still
+		// resumes so it can finish, reconcile, or be dropped as stale.
+		pending := pendingRelease(cfg)
+		target := ""
+		if !pending {
+			target, err = releaseTarget(ctx, cfg, gh, inventory.Head, health)
+			if err != nil {
+				return Result{Inventory: &inventory, SkipInventory: true}, err
+			}
+		}
+		if pending || target != "" {
+			result.Release, err = shipRelease(ctx, cfg, log, target)
 		}
 		return result, err
 	}
@@ -109,11 +116,18 @@ func Run(ctx context.Context, cfg Config, request Request, agent Agent, log *slo
 	// The release duty runs last and on the resolved branch, so a repair this
 	// run published is a candidate for the release rather than a stale head.
 	// Its failure is reported alongside the observation, not instead of it.
-	// The engine still resumes a job that is already pending; the ready flag
-	// only stops freezing a new target the checks do not support.
-	ready := releaseReady(health)
-	if ready || pendingRelease(cfg) {
-		result.Release, err = shipRelease(ctx, cfg, log, ready)
+	// The engine still resumes a job that is already pending; a new job freezes
+	// the newest commit whose checks are green.
+	pending := pendingRelease(cfg)
+	target := ""
+	if !pending {
+		target, err = releaseTarget(ctx, cfg, gh, inventory.Head, health)
+		if err != nil {
+			return result, err
+		}
+	}
+	if pending || target != "" {
+		result.Release, err = shipRelease(ctx, cfg, log, target)
 	}
 	return result, err
 }
