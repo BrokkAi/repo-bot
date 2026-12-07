@@ -40,10 +40,17 @@ func (g githubClient) api(ctx context.Context, method, path string, out any) err
 func (g githubClient) path(suffix string) string { return "repos/" + g.config.GitHubRepo() + suffix }
 
 // graphql runs one query through the same gh credential the REST calls use.
-func (g githubClient) graphql(ctx context.Context, query string, out any) error {
+// Variables go through gh's own JSON encoding, so a cursor containing spaces
+// or punctuation needs no escaping here.
+func (g githubClient) graphql(ctx context.Context, query string, variables map[string]string, out any) error {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	args := []string{"gh", "api", "--hostname", g.config.GitHub.Host, "graphql", "-f", "query=" + query}
+	args := []string{"gh", "api", "--hostname", g.config.GitHub.Host, "graphql"}
+	for key, value := range variables {
+		args = append(args, "-f", key+"="+value)
+	}
+	// Keep the query last: the test double reads the final argument.
+	args = append(args, "-f", "query="+query)
 	text, err := osrun.Run(ctx, "", nil, args...)
 	if err != nil {
 		return err
@@ -75,16 +82,11 @@ func (g githubClient) branchHistory(ctx context.Context, branch, after string) (
 	if !ok || owner == "" || repo == "" {
 		return nil, "", false, errors.New("github.repo must name owner/repository")
 	}
-	afterClause := ""
+	query := `query($owner: String!, $repo: String!, $branch: String!, $after: String) { repository(owner: $owner, name: $repo) { object(expression: $branch) { ... on Commit { history(first: 100, after: $after) { nodes { oid committedDate statusCheckRollup { state } } pageInfo { hasNextPage endCursor } } } } } }`
+	variables := map[string]string{"owner": owner, "repo": repo, "branch": branch}
 	if after != "" {
-		for _, r := range after {
-			if !strings.ContainsRune("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+/=", r) {
-				return nil, "", false, errors.New("invalid history cursor")
-			}
-		}
-		afterClause = fmt.Sprintf(", after: %q", after)
+		variables["after"] = after
 	}
-	query := fmt.Sprintf(`query { repository(owner: %q, name: %q) { object(expression: %q) { ... on Commit { history(first: 100%s) { nodes { oid committedDate statusCheckRollup { state } } pageInfo { hasNextPage endCursor } } } } } }`, owner, repo, branch, afterClause)
 	var result struct {
 		Data struct {
 			Repository struct {
@@ -100,7 +102,7 @@ func (g githubClient) branchHistory(ctx context.Context, branch, after string) (
 			} `json:"repository"`
 		} `json:"data"`
 	}
-	if err := g.graphql(ctx, query, &result); err != nil {
+	if err := g.graphql(ctx, query, variables, &result); err != nil {
 		return nil, "", false, err
 	}
 	history := result.Data.Repository.Object.History
