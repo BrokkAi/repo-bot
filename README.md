@@ -41,7 +41,7 @@ the attempt instead of being worked around.
 | Duty | What happens |
 | --- | --- |
 | **Inventory** | One complete observation of the branch: its exact head, every issue, pull request and release, the commits gained since the last look, and proof of which commits a published release already contains. A partial read is an error, never a half-truth. |
-| **Branch health** | Reads the checks GitHub reports on the head. When they fail: one agent attempt in a private worktree at that exact revision, your `verify` command, then a fast-forward push. |
+| **Branch health** | Reads the checks GitHub reports on the head. If the head is failing, repair that revision. If the head is still pending, look back for the newest failed commit that no newer green commit has recovered, and repair that. A verified repair is published by pull request (or fast-forward push when configured). |
 | **Release** *(opt-in)* | Watches the unreleased range and drives a release through preparation, preflight, publication and independent verification. If it fails, repair and retry — up to a configurable budget. |
 
 A standalone `watch` runs branch health against the branch it covers, plus the

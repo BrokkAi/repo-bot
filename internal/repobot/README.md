@@ -22,7 +22,10 @@ missing as deleted.
 
 **branch health** — read the checks GitHub reports on the branch head and, when
 they are failing, repair the branch with one agent attempt in a private worktree
-and publish the fix only when the operator's `verify` command passes.
+and publish the fix only when the operator's `verify` command passes. On a fast
+branch the head is usually pending while the last failure is behind it, so a
+pull-request repair also scans recent history for the newest failed commit that
+no newer green commit has recovered.
 
 **release** — when `release.enabled` is set, drive the unreleased range through
 prepare, preflight, publish and independent verify. A release that exhausts its
@@ -32,18 +35,24 @@ README.
 ## Repairing a failing branch
 
 When the head is red the bot runs one agent attempt in a private worktree checked
-out at that exact revision, and publishes the result only if it passes the
-operator's verification command. A direct push fast-forwards the branch. With
-`repair_mode: "pr"` the verified commit goes to a stable `repo-bot/repair-...`
-branch and one pull request per failure signature is opened or updated instead.
-Either way the bot checks the branch head again before publishing, so a repair
-built on a revision the branch has already left is reported as superseded and
-none of it is published. It also watches the remote while the agent and
-verification run and cancels an attempt as soon as the branch moves, so a fast
-branch does not keep an agent working on an old revision. It rechecks the checks
-on the base revision as well, and cancels if they turn green or a different
-failure appears; a CI re-run that fixes the branch is not verified or published
-as a repair.
+out at that revision, and publishes the result only if it passes the operator's
+verification command. A direct push fast-forwards the branch and requires the
+exact head: the bot watches the remote and cancels the attempt as soon as the
+branch moves, and rechecks the base revision's checks.
+
+With `repair_mode: "pr"` the verified commit goes to a stable
+`repo-bot/repair-...` branch and one pull request per failure signature is
+opened or updated. A pull request names the revision it fixes, so the base may
+move underneath it; the bot does not watch the head for movement and does not
+publish a different failure. It abandons the attempt only when the current head
+turns green, and if an open repair pull request already exists for the failure
+it keeps that request instead of spending another agent attempt.
+
+When the head is pending, the bot scans recent branch history for the newest
+commit whose combined checks failed and that no newer green commit has
+recovered. It repairs that commit, so a fast branch cannot hide its last known
+failure behind a permanently pending head. A pending head no longer clears the
+repair budget; only a green head does.
 
 Attempts are budgeted per failure signature and the budget is spent *before* the
 agent starts, so a fast poll cannot start an agent on every tick, and a crash is
