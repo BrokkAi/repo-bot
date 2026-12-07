@@ -184,8 +184,15 @@ func (e *engine) validatePublicationChecks(ctx context.Context, target string, p
 	if err := e.git.fetch(ctx); err != nil {
 		return err
 	}
-	if err := e.git.contains(ctx, e.git.branchRef(), plan.Commit); err != nil {
-		return fmt.Errorf("prepared commit is not on the remote release branch; finish merging the preparation PR first: %w", err)
+	// The release branch is the release. The prepared commit must be on the
+	// job's work branch, not merged into the configured branch; the merge-back
+	// happens after publication.
+	if state != nil && state.Job.WorkBranch != "" {
+		if err := e.git.contains(ctx, "refs/heads/"+state.Job.WorkBranch, plan.Commit); err != nil {
+			return fmt.Errorf("prepared commit is not on the release branch %s: %w", state.Job.WorkBranch, err)
+		}
+	} else if err := e.git.contains(ctx, e.git.branchRef(), plan.Commit); err != nil {
+		return fmt.Errorf("prepared commit is not on the configured release branch: %w", err)
 	}
 	if err := e.checkPreparedTree(ctx, plan.Commit); err != nil {
 		return err

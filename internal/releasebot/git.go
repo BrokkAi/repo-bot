@@ -355,6 +355,14 @@ func (g checkout) changedPaths(ctx context.Context, base, tip string) ([]string,
 var fullHash = regexp.MustCompile(`^([a-f0-9]{40}|[a-f0-9]{64})$`)
 
 func (g checkout) verify(ctx context.Context, target string, r Result) error {
+	return g.verifyBranch(ctx, target, r, "")
+}
+
+// verifyBranch verifies that a published result belongs to this release. The
+// released commit lives on the job's release branch; it is merged back to the
+// configured branch only after publication. An empty work branch keeps the
+// historical configured-branch check for callers without a job.
+func (g checkout) verifyBranch(ctx context.Context, target string, r Result, workBranch string) error {
 	if !fullHash.MatchString(r.Commit) {
 		return errors.New("result requires a full Git commit hash")
 	}
@@ -380,6 +388,9 @@ func (g checkout) verify(ctx context.Context, target string, r Result) error {
 	}
 	if err := g.contains(ctx, r.Commit, target); err != nil {
 		return err
+	}
+	if workBranch != "" {
+		return g.contains(ctx, "refs/heads/"+workBranch, r.Commit)
 	}
 	return g.contains(ctx, g.branchRef(), r.Commit)
 }
