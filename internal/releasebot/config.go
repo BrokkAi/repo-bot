@@ -60,9 +60,10 @@ type Config struct {
 	// the engine starts over from the current branch rather than resuming a
 	// target frozen before a later release landed.
 	JobMaxAge Duration `json:"job_max_age"`
-	// SkipNewJobs is set by the host for one run when the branch's checks do
-	// not allow freezing a new target. A job that already exists still resumes.
-	SkipNewJobs   bool     `json:"-"`
+	// Target is the commit the host proved releasable, normally the newest
+	// commit on the branch whose checks are green. A new job freezes it instead
+	// of the branch head; a pending job keeps its own target.
+	Target        string   `json:"-"`
 	Triage        bool     `json:"triage"`
 	TriageTimeout Duration `json:"triage_timeout"`
 	Verify        []string `json:"verify,omitempty"`

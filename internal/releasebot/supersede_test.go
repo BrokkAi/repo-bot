@@ -2,7 +2,9 @@ package releasebot
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -94,24 +96,33 @@ func TestSupersededByTagIgnoresIncludedAndForeignTags(t *testing.T) {
 	}
 }
 
-func TestSkipNewJobsWaitsForBranchChecks(t *testing.T) {
+func TestNewJobStartsAtTheProvedCommit(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
-	f.engine.config.SkipNewJobs = true
 	f.engine.config.Triage = false
 	f.engine.agent = scriptedAgent(func(context.Context, string) (Result, error) {
-		t.Fatal("the agent must not prepare a release the checks reject")
-		return Result{}, nil
+		return Result{}, errors.New("stop after the target was frozen")
 	})
 	if err := f.engine.git.open(ctx); err != nil {
 		t.Fatal(err)
 	}
-	// With no previous publication the cadence is due immediately; only the
-	// branch verdict stops the target from being frozen.
-	if err := f.engine.cycle(ctx, false); err != nil {
+	proved := localGit(t, f.source, "rev-parse", "HEAD~1")
+	f.engine.config.Target = proved
+	cfg := f.engine.config
+	s := &State{Format: 1, Remote: cfg.Remote, Branch: cfg.Branch, Directory: cfg.Directory, Released: proved, ReleasedAt: f.now.Add(-25 * time.Hour)}
+	if err := writeState(cfg, s); err != nil {
 		t.Fatal(err)
 	}
-	if s := fixtureState(t, f); s.Job != nil {
-		t.Fatalf("froze a target without branch checks: %+v", s.Job)
+	// The cadence is due; the job must start at the proved commit, not the
+	// branch head that kept moving.
+	if err := f.engine.cycle(ctx, false); err != nil && !strings.Contains(err.Error(), "stop after") {
+		t.Fatal(err)
+	}
+	s = fixtureState(t, f)
+	if s.Job == nil || s.Job.Target != proved {
+		t.Fatalf("job did not freeze the proved commit: %+v", s.Job)
+	}
+	if head := localGit(t, cfg.Directory, "rev-parse", "HEAD"); head != proved {
+		t.Fatalf("preparation started at %s, want %s", head, proved)
 	}
 }

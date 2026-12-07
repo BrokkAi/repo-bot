@@ -3,8 +3,10 @@ package repobot
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"path/filepath"
+	"strings"
 
 	"github.com/BrokkAi/repo-bot/internal/botapi"
 	"github.com/BrokkAi/repo-bot/internal/releasebot"
@@ -95,9 +97,9 @@ func escalations(cfg Config) int {
 // escalation without a model or a remote. A nil field means the production
 // implementation.
 type releaseDuty struct {
-	// ready permits freezing a new release target. An existing job resumes
-	// either way; only a new job needs the branch's checks to allow it.
-	ready bool
+	// target is the proved commit a new job freezes. An existing job keeps
+	// its own target, so this is only consulted when one starts.
+	target string
 	// check performs one release check against the engine.
 	check func(context.Context, releasebot.Config, *slog.Logger) error
 	// repair publishes a fix for the reported failure, or an empty commit when
@@ -111,9 +113,9 @@ type releaseDuty struct {
 
 func (d releaseDuty) withDefaults() releaseDuty {
 	if d.check == nil {
-		ready := d.ready
+		target := d.target
 		d.check = func(ctx context.Context, rc releasebot.Config, log *slog.Logger) error {
-			rc.SkipNewJobs = !ready
+			rc.Target = target
 			return releasebot.RunWithAgent(ctx, rc, log, true, false, nil)
 		}
 	}
@@ -127,29 +129,79 @@ func (d releaseDuty) withDefaults() releaseDuty {
 }
 
 // shipRelease runs the release duty with the production implementation.
-func shipRelease(ctx context.Context, cfg Config, log *slog.Logger, ready bool) (*botapi.ReleaseReport, error) {
-	return shipReleased(ctx, cfg, log, releaseDuty{ready: ready})
+func shipRelease(ctx context.Context, cfg Config, log *slog.Logger, target string) (*botapi.ReleaseReport, error) {
+	return shipReleased(ctx, cfg, log, releaseDuty{target: target})
 }
 
-// releaseReady reports whether this observation may freeze a new release
-// target. A branch that is still checking, failing, or freshly repaired has no
-// verdict worth releasing. "unreported" means the repository defines no checks
-// at all, which is not evidence against a release.
-func releaseReady(health *BranchHealth) bool {
-	if health == nil {
-		return false
+// releaseTargetWindow bounds how far back the duty looks for a green commit.
+const releaseTargetWindow = 50
+
+// releaseTarget is the newest commit the branch has not released whose checks
+// are green. That is what a release freezes, so a fast-moving branch releases
+// its last proved commit instead of waiting for the tip to stand still.
+func releaseTarget(ctx context.Context, cfg Config, reader checkReader, head string, health *BranchHealth) (string, error) {
+	if health != nil && (health.State == healthGreen || health.State == healthUnreported) {
+		return head, nil
 	}
-	switch health.State {
-	case healthGreen, healthUnreported:
-		return true
-	default:
-		return false
+	released := ""
+	if rc, ok := releaseConfig(cfg); ok {
+		if state, err := releasebot.ReadState(rc); err == nil && state != nil {
+			released = state.Released
+		}
 	}
+	commits, err := recentCommits(ctx, cfg, head, released, releaseTargetWindow)
+	if err != nil {
+		return "", err
+	}
+	// The head's verdict is already known to be pending or failing.
+	if health != nil && len(commits) > 0 && commits[0] == health.Head {
+		commits = commits[1:]
+	}
+	return firstGreen(ctx, commits, reader)
+}
+
+// firstGreen returns the first revision whose check verdict is green.
+func firstGreen(ctx context.Context, revisions []string, reader checkReader) (string, error) {
+	for _, revision := range revisions {
+		checks, err := reader.checks(ctx, revision)
+		if err != nil {
+			return "", fmt.Errorf("read checks on %s: %w", short(revision), err)
+		}
+		if checks.State == healthGreen {
+			return revision, nil
+		}
+	}
+	return "", nil
+}
+
+// recentCommits lists the branch's first-parent history back to the last
+// released commit, newest first.
+func recentCommits(ctx context.Context, cfg Config, head, released string, limit int) ([]string, error) {
+	args := []string{"rev-list", "--first-parent", fmt.Sprintf("--max-count=%d", limit), head}
+	if released != "" {
+		args = append(args, "^"+released)
+	}
+	out, err := (checkout{config: cfg}).git(ctx, args...)
+	if err != nil && released != "" {
+		// A released commit from another line must not fail the observation;
+		// fall back to the plain window.
+		out, err = (checkout{config: cfg}).git(ctx, args[:len(args)-1]...)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("list commits since the last release: %w", err)
+	}
+	var commits []string
+	for _, line := range strings.Split(out, "\n") {
+		if line = strings.TrimSpace(line); SHA(line) {
+			commits = append(commits, line)
+		}
+	}
+	return commits, nil
 }
 
 // pendingRelease reports whether a release job already exists. Such a job keeps
-// its own bounded lifecycle on a branch whose checks would not start a new one:
-// the engine's attempt budget and its stale-job check end it, not this flag.
+// its own bounded lifecycle: the engine's attempt budget and its stale-job
+// check end it, not this observation.
 func pendingRelease(cfg Config) bool {
 	rc, ok := releaseConfig(cfg)
 	if !ok {

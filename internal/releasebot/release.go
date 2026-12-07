@@ -247,28 +247,34 @@ func (e *engine) cycle(ctx context.Context, force bool) error {
 		e.log.Info("monitoring", "unreleased_commits", total, "recent_commits", recent)
 		return nil
 	}
-	if e.config.SkipNewJobs {
-		// Freezing a target on a branch that is still checking or failing
-		// would ask the next attempt to release a commit the checks reject.
-		e.report(s, "waiting", "Waiting for branch checks before starting a release")
-		e.log.Info("release due but the branch checks do not allow a new target", "reason", reason, "target", head)
-		return nil
+	// The host freezes the newest commit whose checks are green; the branch
+	// head may be moving. Without a proved commit there is nothing to release.
+	target := remoteHead
+	start := ""
+	if e.config.Target != "" {
+		// Start exactly at the commit the host proved releasable.
+		target, start = e.config.Target, e.config.Target
+	} else {
+		// Keep committed work left in this checkout, as before.
+		if start, err = e.git.releaseHead(ctx); err != nil {
+			return err
+		}
 	}
 	e.report(s, "preparing", "Preparing release workspace: "+reason)
-	if err := e.git.advance(ctx); err != nil {
+	if err := e.git.advanceTo(ctx, start); err != nil {
 		return err
 	}
 	workBranch, err := e.git.startBranch(ctx)
 	if err != nil {
 		return err
 	}
-	// Keep the remote baseline as the ancestry requirement: preparation may
+	// Keep the proved baseline as the ancestry requirement: preparation may
 	// merge the local work through a PR using squash or rebase.
-	s.Job = &Job{Target: remoteHead, WorkBranch: workBranch, Started: now}
+	s.Job = &Job{Target: target, WorkBranch: workBranch, Started: now}
 	if err := e.save(s); err != nil {
 		return err
 	}
-	e.log.Info("release due", "reason", reason, "target", head, "work_branch", workBranch)
+	e.log.Info("release due", "reason", reason, "target", target, "work_branch", workBranch)
 	return e.resume(ctx, s)
 }
 
