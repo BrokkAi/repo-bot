@@ -1,6 +1,9 @@
 package releasebot
 
-import "time"
+import (
+	"fmt"
+	"time"
+)
 
 // Progress is the release job's task progress for the dashboard. Steps are
 // ordered: preparation, the validation phase and its checks, publication, and
@@ -103,7 +106,19 @@ func (s *State) ProgressReport() *ProgressReport {
 	}
 
 	validation := phaseStep("validating", "Validation", 1)
-	steps = append(steps, validation)
+	if _, hasCI := records["ci"]; hasCI || j.Phase == "ci" || j.Phase == "repairing" {
+		ciStep := phaseStep("ci", "CI", 1)
+		if j.Phase == "repairing" {
+			ciStep.Status = "running"
+			ciStep.Detail = "repairing broken jobs"
+			if !j.PhaseStarted.IsZero() {
+				ciStep.Started = j.PhaseStarted
+			}
+		}
+		steps = append(steps, ciStep)
+	} else {
+		steps = append(steps, validation)
+	}
 
 	var checks []ProgressStep
 	checkDone := 0
@@ -156,6 +171,47 @@ func (s *State) ProgressReport() *ProgressReport {
 	}
 	total++
 	steps = append(steps, verification)
+
+	if len(j.WorkflowJobs) > 0 {
+		group := "Verification"
+		if j.Phase == "ci" || j.Phase == "repairing" {
+			group = "CI"
+		}
+		for _, wj := range j.WorkflowJobs {
+			step := ProgressStep{
+				Group:    group,
+				Name:     wj.Name,
+				Status:   "pending",
+				Started:  wj.Started,
+				Finished: wj.Ended,
+			}
+			if wj.Workflow != "" {
+				step.Name = wj.Workflow + " · " + wj.Name
+			}
+			switch {
+			case wj.Status == "completed" && (wj.Conclusion == "success" || wj.Conclusion == "skipped" || wj.Conclusion == "neutral"):
+				step.Status = "done"
+				completed++
+			case wj.Status == "completed":
+				step.Status = "failed"
+				step.Detail = wj.Conclusion
+			case wj.Status == "in_progress":
+				step.Status = "running"
+			case wj.Status == "queued" || wj.Status == "waiting":
+				step.Status = "pending"
+				step.Detail = wj.Status
+			}
+			if wj.Reruns > 0 {
+				if step.Detail != "" {
+					step.Detail += fmt.Sprintf(" · rerun %d", wj.Reruns)
+				} else {
+					step.Detail = fmt.Sprintf("rerun %d", wj.Reruns)
+				}
+			}
+			total++
+			steps = append(steps, step)
+		}
+	}
 
 	percent := 0
 	if total > 0 {

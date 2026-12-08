@@ -124,6 +124,15 @@ func (g checkout) create(ctx context.Context) error {
 // uncommitted files in this directory. A restart therefore never resumes
 // another process's half-edited tree.
 func (g checkout) recreate(ctx context.Context) error {
+	return g.recreateAt(ctx, "", "")
+}
+
+// recreateAt discards any existing worktree completely and creates a brand-new,
+// spotless detached worktree at ref (or the configured branch when ref is
+// empty). If fetchBranch is non-empty, it best-effort fetches that branch from
+// origin into refs/remotes/origin/<fetchBranch> first so an already-pushed
+// release branch commit is available locally. Zero local edits ever survive.
+func (g checkout) recreateAt(ctx context.Context, fetchBranch, ref string) error {
 	repository := g.repositoryDirectory()
 	if _, err := os.Stat(g.config.Directory); err == nil {
 		removed := false
@@ -143,7 +152,48 @@ func (g checkout) recreate(ctx context.Context) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	return g.create(ctx)
+	if err := g.create(ctx); err != nil {
+		return err
+	}
+	if fetchBranch != "" {
+		// Best-effort: the branch may only exist locally (not pushed yet).
+		_, _ = g.git(ctx, "fetch", "--no-tags", "origin", "+refs/heads/"+fetchBranch+":refs/remotes/origin/"+fetchBranch)
+	}
+	if ref != "" {
+		if resolved, err := g.resolve(ctx, ref); err == nil {
+			if _, err := g.git(ctx, "switch", "--detach", resolved); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// workBranchTip returns the immutable tip commit of workBranch, checking local
+// refs/heads/<workBranch> and refs/remotes/origin/<workBranch>. Returns "" when
+// the branch has not been created or pushed yet.
+func (g checkout) workBranchTip(ctx context.Context, workBranch string) string {
+	if workBranch == "" {
+		return ""
+	}
+	_, _ = g.git(ctx, "fetch", "--no-tags", "origin", "+refs/heads/"+workBranch+":refs/remotes/origin/"+workBranch)
+	localSHA, localErr := g.resolve(ctx, "refs/heads/"+workBranch)
+	remoteSHA, remoteErr := g.resolve(ctx, "refs/remotes/origin/"+workBranch)
+	switch {
+	case localErr == nil && remoteErr == nil:
+		// If remote is ahead of local (e.g. pushed before a crash), use remote;
+		// otherwise keep local.
+		if localSHA != remoteSHA && g.contains(ctx, remoteSHA, localSHA) == nil {
+			return remoteSHA
+		}
+		return localSHA
+	case remoteErr == nil:
+		return remoteSHA
+	case localErr == nil:
+		return localSHA
+	default:
+		return ""
+	}
 }
 
 func (g checkout) open(ctx context.Context) error {
@@ -390,7 +440,11 @@ func (g checkout) verifyBranch(ctx context.Context, target string, r Result, wor
 		return err
 	}
 	if workBranch != "" {
-		return g.contains(ctx, "refs/heads/"+workBranch, r.Commit)
+		if err := g.contains(ctx, "refs/heads/"+workBranch, r.Commit); err == nil {
+			return nil
+		}
+		_, _ = g.git(ctx, "fetch", "--no-tags", "origin", "+refs/heads/"+workBranch+":refs/remotes/origin/"+workBranch)
+		return g.contains(ctx, "refs/remotes/origin/"+workBranch, r.Commit)
 	}
 	return g.contains(ctx, g.branchRef(), r.Commit)
 }

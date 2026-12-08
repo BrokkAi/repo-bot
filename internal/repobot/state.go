@@ -18,6 +18,22 @@ import (
 
 const stateFormat = 1
 
+// CheckFailure tracks rerun and repair state for one failing check name.
+// Keeping budgets per check prevents an unrelated flaky check on a fast-moving
+// branch from resetting another check's budget or opening duplicate repair PRs.
+type CheckFailure struct {
+	Check          string    `json:"check"`
+	Conclusion     string    `json:"conclusion,omitempty"`
+	Revision       string    `json:"revision,omitempty"`
+	Signature      string    `json:"signature,omitempty"`
+	Attempts       int       `json:"attempts,omitempty"`
+	Reruns         int       `json:"reruns,omitempty"`
+	LastRerunRunID int64     `json:"last_rerun_run_id,omitempty"`
+	Pushed         string    `json:"pushed,omitempty"`
+	Failure        string    `json:"failure,omitempty"`
+	Updated        time.Time `json:"updated,omitempty"`
+}
+
 // State is what this bot remembers between runs: which failing revision it has
 // already spent attempts on. It exists so a poll every minute cannot start an
 // agent every minute on the same red branch.
@@ -34,6 +50,8 @@ type State struct {
 	Attempts  int    `json:"attempts,omitempty"`
 	Pushed    string `json:"pushed,omitempty"`
 	Failure   string `json:"failure,omitempty"`
+	// Failures tracks per-check rerun and repair state independently.
+	Failures map[string]*CheckFailure `json:"failures,omitempty"`
 	// VainCompare is a release tag whose comparison with the branch head proved
 	// nothing. A repository that cuts releases from another branch answers that
 	// way forever, so it is not asked again for the same tag.

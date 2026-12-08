@@ -3,9 +3,11 @@ package repobot
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strings"
 	"time"
 
@@ -17,6 +19,12 @@ import (
 // supplies it in production; tests supply a verdict of their own.
 type checkReader interface {
 	checks(context.Context, string) (Checks, error)
+}
+
+// actionsRerunner requests GitHub Actions to rerun only the failed jobs of a
+// workflow run. Implemented by githubClient; optional for synthetic tests.
+type actionsRerunner interface {
+	rerunFailedJobs(context.Context, int64) error
 }
 
 // historyReader lists recent branch commits and their combined verdicts. It
@@ -70,14 +78,44 @@ func assess(ctx context.Context, cfg Config, verdict checkReader, agent Agent, h
 	if err != nil {
 		return nil, err
 	}
-	// A green head resolves every older failure.
+	// A green head resolves every older failure and closes obsolete repair PRs.
 	if headChecks.State == healthGreen {
-		if saved != nil && saved.Head != "" {
+		if cfg.RepairMode == "pr" && saved != nil {
+			closeRecoveredRepairPRs(ctx, cfg, saved, nil, head, log)
+		}
+		if saved != nil && (saved.Head != "" || len(saved.Failures) > 0) {
 			if err := updateState(cfg, forget); err != nil {
 				return nil, err
 			}
 		}
 		return health, nil
+	}
+	// Even when the head is pending or has other failing checks, any individual
+	// check that is now passing on the head has recovered: clear its budget and
+	// close its obsolete repair PR.
+	if saved != nil && len(saved.Failures) > 0 && len(headChecks.Passing) > 0 {
+		passingSet := make(map[string]bool, len(headChecks.Passing))
+		for _, name := range headChecks.Passing {
+			passingSet[name] = true
+		}
+		var recovered []string
+		for name := range saved.Failures {
+			if passingSet[name] {
+				recovered = append(recovered, name)
+			}
+		}
+		if len(recovered) > 0 {
+			sort.Strings(recovered)
+			if cfg.RepairMode == "pr" {
+				closeRecoveredRepairPRs(ctx, cfg, saved, recovered, head, log)
+			}
+			if err := updateState(cfg, forgetChecks(recovered)); err != nil {
+				return nil, err
+			}
+			if saved, err = ReadState(cfg); err != nil {
+				return nil, err
+			}
+		}
 	}
 	// On a moving branch the head is usually pending while the last known
 	// failure is on a commit behind it. A pull request can repair that commit
@@ -104,36 +142,88 @@ func assess(ctx context.Context, cfg Config, verdict checkReader, agent Agent, h
 	}
 	if checks.State != healthRed {
 		// Pending or unreported: keep any budget for a failure that may still
-		// be found behind the head. Only a green head clears it.
+		// be found behind the head. Only a green head or a passing check clears it.
 		return health, nil
 	}
 	if cfg.InventoryOnly() {
 		health.Detail = "No agent is configured for Repo Bot, so the failing branch is reported only."
 		return health, nil
 	}
+
+	// Before spawning a coding agent, check whether any failing Actions job can
+	// be resolved cheaply by rerunning ONLY the failed jobs (handling flakes,
+	// runner timeouts, and transient outages without touching passing jobs or
+	// spending an agent attempt).
+	if rerunner, ok := verdict.(actionsRerunner); ok {
+		if reran, rerunDetail, rerunErr := tryRerunFailedChecks(ctx, cfg, saved, checks.Failing, revision, rerunner, log); rerunErr != nil {
+			return nil, rerunErr
+		} else if reran {
+			health.State = healthPending
+			health.Detail = rerunDetail
+			return health, nil
+		}
+	}
+
+	// Select the target failure and budget. In PR mode, track and repair checks
+	// independently so an unrelated flake cannot reset another check's budget
+	// or open duplicate PRs. In direct-push mode, the repair must make the
+	// entire head green at once so the combined failure signature applies.
+	targetChecks := checks
+	targetCheckName := ""
 	signature := failureSignature(checks)
 	attempts := 0
-	if saved != nil && saved.Signature == signature {
-		attempts = saved.Attempts
+	lastFailure := ""
+	if cfg.RepairMode == "pr" && len(checks.Failing) > 0 {
+		selected, selectedSig, selectedAttempts, selectedLastFailure, waitingPR, exhausted := selectPRRepairTarget(ctx, cfg, saved, checks.Failing)
+		if waitingPR != "" {
+			health.State = healthPending
+			health.Pushed = waitingPR
+			health.Attempts = selectedAttempts
+			health.Detail = "An open repair pull request is waiting: " + waitingPR
+			return health, nil
+		}
+		if exhausted {
+			health.State = healthUnrepairable
+			health.Attempts = selectedAttempts
+			failing := strings.Join(names(checks.Failing), ", ")
+			if failing == "" {
+				failing = "the reported failure"
+			}
+			health.Detail = fmt.Sprintf("Spent %d of %d repair attempts on %s without a healthy branch.", selectedAttempts, cfg.MaxRepairs, failing)
+			if selectedLastFailure != "" {
+				health.Detail += " Last attempt: " + selectedLastFailure
+			}
+			return health, nil
+		}
+		targetCheckName = selected.Name
+		targetChecks = Checks{State: healthRed, Failing: []Check{selected}}
+		signature = selectedSig
+		attempts = selectedAttempts
+		lastFailure = selectedLastFailure
+	} else {
+		if saved != nil && saved.Signature == signature {
+			attempts = saved.Attempts
+			lastFailure = saved.Failure
+		}
+		// An open pull request is the durable work item.
+		if url := openRepairPR(ctx, cfg, signature); url != "" {
+			health.State = healthPending
+			health.Pushed = url
+			health.Attempts = attempts
+			health.Detail = "An open repair pull request is waiting: " + url
+			return health, nil
+		}
 	}
 	health.Attempts = attempts
-	// An open pull request is the durable work item. Do not spend another
-	// agent attempt rewriting it on every observation of a moving branch.
-	if url := openRepairPR(ctx, cfg, signature); url != "" {
-		health.State = healthPending
-		health.Pushed = url
-		health.Detail = "An open repair pull request is waiting: " + url
-		return health, nil
-	}
 	if attempts >= cfg.MaxRepairs {
 		health.State = healthUnrepairable
-		failing := strings.Join(names(checks.Failing), ", ")
+		failing := strings.Join(names(targetChecks.Failing), ", ")
 		if failing == "" {
 			failing = "the reported failure"
 		}
 		health.Detail = fmt.Sprintf("Spent %d of %d repair attempts on %s without a healthy branch.", attempts, cfg.MaxRepairs, failing)
-		if saved != nil && saved.Failure != "" {
-			health.Detail += " Last attempt: " + saved.Failure
+		if lastFailure != "" {
+			health.Detail += " Last attempt: " + lastFailure
 		}
 		return health, nil
 	}
@@ -141,25 +231,26 @@ func assess(ctx context.Context, cfg Config, verdict checkReader, agent Agent, h
 	health.Attempts = attempts
 	// The budget is spent before the agent starts. An attempt that crashes the
 	// process still cost the repository an agent run, and must not be free.
-	if err := updateState(cfg, attempt(revision, signature, attempts, "", "")); err != nil {
+	if err := updateState(cfg, attemptCheck(targetCheckName, revision, signature, attempts, "", "")); err != nil {
 		return nil, err
 	}
 	guard := repairGuardFor(verdict, signature, true)
 	if cfg.RepairMode == "pr" {
 		if heads, ok := verdict.(headReader); ok {
-			// A pull request keeps its revision. Only the current head can
-			// prove the failure is gone.
-			guard = headResolutionGuard(verdict, heads, signature)
+			// A pull request keeps its revision. The current head proves the
+			// repair is no longer needed as soon as the branch is green or the
+			// specific failing check(s) pass on head.
+			guard = headResolutionGuard(verdict, heads, signature, names(targetChecks.Failing))
 		} else {
 			guard = repairGuardFor(verdict, signature, false)
 		}
 	}
-	pushed, failure := repair(ctx, cfg, checks, revision, signature, agent, log, guard)
+	pushed, failure := repair(ctx, cfg, targetChecks, revision, signature, agent, log, guard)
 	if errors.Is(failure, errSuperseded) {
 		// The branch moved between the check read and the preflight. No agent
 		// ran, so this attempt is refunded; the next observation decides on the
 		// newer head.
-		if err := updateState(cfg, attempt(revision, signature, attempts-1, "", errSuperseded.Error())); err != nil {
+		if err := updateState(cfg, attemptCheck(targetCheckName, revision, signature, attempts-1, "", errSuperseded.Error())); err != nil {
 			return nil, err
 		}
 		health.Attempts = attempts - 1
@@ -174,7 +265,7 @@ func assess(ctx context.Context, cfg Config, verdict checkReader, agent Agent, h
 		if health.Detail == failure.Error() || health.Detail == "" {
 			health.Detail = "The repair was abandoned because the branch no longer needs it."
 		}
-		if err := updateState(cfg, attempt(revision, signature, attempts, "", health.Detail)); err != nil {
+		if err := updateState(cfg, attemptCheck(targetCheckName, revision, signature, attempts, "", health.Detail)); err != nil {
 			return nil, err
 		}
 		return health, nil
@@ -184,21 +275,21 @@ func assess(ctx context.Context, cfg Config, verdict checkReader, agent Agent, h
 		// agent did run, so the attempt is spent, but nothing built on the old
 		// revision may be published.
 		health.Detail = "A newer branch head superseded this repair before it could be published."
-		if err := updateState(cfg, attempt(revision, signature, attempts, "", health.Detail)); err != nil {
+		if err := updateState(cfg, attemptCheck(targetCheckName, revision, signature, attempts, "", health.Detail)); err != nil {
 			return nil, err
 		}
 		return health, nil
 	}
 	if errors.Is(failure, errSupersededLate) {
 		health.Detail = "A newer branch head superseded the verified repair; nothing was published."
-		if err := updateState(cfg, attempt(revision, signature, attempts, "", health.Detail)); err != nil {
+		if err := updateState(cfg, attemptCheck(targetCheckName, revision, signature, attempts, "", health.Detail)); err != nil {
 			return nil, err
 		}
 		return health, nil
 	}
 	if failure != nil {
 		health.Detail = truncate(failure.Error(), 2000)
-		if err := updateState(cfg, attempt(revision, signature, attempts, "", health.Detail)); err != nil {
+		if err := updateState(cfg, attemptCheck(targetCheckName, revision, signature, attempts, "", health.Detail)); err != nil {
 			return nil, err
 		}
 		if rejectedByProtection(failure) {
@@ -210,14 +301,14 @@ func assess(ctx context.Context, cfg Config, verdict checkReader, agent Agent, h
 	}
 	if pushed == "" {
 		health.Detail = "The agent left the branch unchanged; nothing was published."
-		if err := updateState(cfg, attempt(revision, signature, attempts, "", health.Detail)); err != nil {
+		if err := updateState(cfg, attemptCheck(targetCheckName, revision, signature, attempts, "", health.Detail)); err != nil {
 			return nil, err
 		}
 		return health, nil
 	}
 	health.State = healthRepaired
 	health.Pushed = pushed
-	if err := updateState(cfg, attempt(revision, signature, attempts, pushed, "")); err != nil {
+	if err := updateState(cfg, attemptCheck(targetCheckName, revision, signature, attempts, pushed, "")); err != nil {
 		return nil, err
 	}
 	return health, nil
@@ -282,10 +373,9 @@ func newestFailedCommit(ctx context.Context, reader failureHistory, branch, head
 }
 
 // headResolutionGuard keeps a pull-request repair alive while the head is
-// pending or failing, and abandons it only when the current head is green.
-// Unlike the exact-revision guard, a moving or differently failing head is not
-// enough to discard work that can still be reviewed and merged.
-func headResolutionGuard(verdict checkReader, heads headReader, signature string) repairGuard {
+// pending or failing, and abandons it when the current head is green or every
+// targeted check is already passing on the current head.
+func headResolutionGuard(verdict checkReader, heads headReader, signature string, targetChecks []string) repairGuard {
 	return func(ctx context.Context, _ string) (bool, string, error) {
 		inventory, err := heads.head(ctx)
 		if err != nil {
@@ -298,21 +388,229 @@ func headResolutionGuard(verdict checkReader, heads headReader, signature string
 		if checks.State == healthGreen {
 			return false, fmt.Sprintf("The branch is now green at %s; the repair was abandoned.", short(inventory.Head)), nil
 		}
+		if len(targetChecks) > 0 && len(checks.Passing) > 0 {
+			passing := make(map[string]bool, len(checks.Passing))
+			for _, name := range checks.Passing {
+				passing[name] = true
+			}
+			allPassed := true
+			for _, target := range targetChecks {
+				if !passing[target] {
+					allPassed = false
+					break
+				}
+			}
+			if allPassed {
+				return false, fmt.Sprintf("Target check(s) %s are now passing at %s; the repair was abandoned.", strings.Join(targetChecks, ", "), short(inventory.Head)), nil
+			}
+		}
 		return true, "", nil
 	}
 }
 
-// forget clears what this workspace remembers about a failing revision.
+// forget clears what this workspace remembers about failing revisions.
 func forget(s *State) {
 	s.Head, s.Signature, s.Attempts, s.Pushed, s.Failure = "", "", 0, "", ""
+	s.Failures = nil
 }
 
-// attempt records one repair attempt against a failure signature. Head is the
-// revision the attempt used, but the budget belongs to the signature.
-func attempt(head, signature string, attempts int, pushed, failure string) func(*State) {
+// forgetChecks clears only the named recovered checks, leaving other active
+// failing checks and their budgets intact.
+func forgetChecks(recovered []string) func(*State) {
+	return func(s *State) {
+		if s.Failures == nil {
+			return
+		}
+		for _, name := range recovered {
+			delete(s.Failures, name)
+		}
+		if len(s.Failures) == 0 {
+			s.Failures = nil
+		}
+	}
+}
+
+// attemptCheck records one repair attempt both on the per-check failure record
+// (when checkName is non-empty) and on the top-level legacy summary fields.
+func attemptCheck(checkName, head, signature string, attempts int, pushed, failure string) func(*State) {
 	return func(s *State) {
 		s.Head, s.Signature, s.Attempts, s.Pushed, s.Failure = head, signature, attempts, pushed, failure
+		if checkName == "" {
+			return
+		}
+		if s.Failures == nil {
+			s.Failures = make(map[string]*CheckFailure)
+		}
+		cf := s.Failures[checkName]
+		if cf == nil {
+			cf = &CheckFailure{Check: checkName}
+			s.Failures[checkName] = cf
+		}
+		cf.Revision = head
+		cf.Signature = signature
+		cf.Attempts = attempts
+		if pushed != "" {
+			cf.Pushed = pushed
+		}
+		cf.Failure = failure
+		cf.Updated = time.Now().UTC()
 	}
+}
+
+// tryRerunFailedChecks checks whether any failing GitHub Actions check should
+// be retried via rerun-failed-jobs before launching a coding agent. Transient
+// conclusions (timed_out, startup_failure, stale) get up to 2 reruns; a normal
+// failure gets 1 flake rerun only on its first failing revision (never if the
+// same check already failed on an earlier commit). Rerun counts are persisted
+// BEFORE calling GitHub so crashes can never infinite-loop.
+func tryRerunFailedChecks(ctx context.Context, cfg Config, saved *State, failing []Check, revision string, rerunner actionsRerunner, log *slog.Logger) (bool, string, error) {
+	// Index already-rerun workflow run IDs across all tracked checks so two
+	// failing checks belonging to the same workflow run can never trigger
+	// duplicate reruns across consecutive polls.
+	alreadyReranRun := make(map[int64]bool)
+	if saved != nil {
+		for _, cf := range saved.Failures {
+			if cf != nil && cf.LastRerunRunID > 0 {
+				alreadyReranRun[cf.LastRerunRunID] = true
+			}
+		}
+	}
+	reranRuns := make(map[int64]bool)
+	var reranNames []string
+	var reranIDs []int64
+	for _, c := range failing {
+		if c.RunID <= 0 || reranRuns[c.RunID] || alreadyReranRun[c.RunID] {
+			continue
+		}
+		var cf *CheckFailure
+		if saved != nil && saved.Failures != nil {
+			cf = saved.Failures[c.Name]
+		}
+		transient := transientConclusion(c.Conclusion)
+		maxReruns := 1
+		if transient {
+			maxReruns = 2
+		}
+		currentReruns := 0
+		if cf != nil {
+			currentReruns = cf.Reruns
+		}
+		if currentReruns >= maxReruns {
+			continue
+		}
+		// For a regular code/test failure (not transient infra), skip flake
+		// rerun if we already saw this exact check fail on a different earlier
+		// commit — multi-commit failures are deterministic.
+		if !transient && cf != nil && cf.Revision != "" && cf.Revision != revision {
+			continue
+		}
+		// Persist the rerun marker atomically for EVERY failing check sharing
+		// this runID BEFORE calling GitHub.
+		runID := c.RunID
+		var sharing []Check
+		for _, other := range failing {
+			if other.RunID == runID {
+				sharing = append(sharing, other)
+			}
+		}
+		if err := updateState(cfg, func(s *State) {
+			if s.Failures == nil {
+				s.Failures = make(map[string]*CheckFailure)
+			}
+			now := time.Now().UTC()
+			for _, sc := range sharing {
+				sig := failureSignature(Checks{Failing: []Check{sc}})
+				entry := s.Failures[sc.Name]
+				if entry == nil {
+					entry = &CheckFailure{Check: sc.Name, Signature: sig}
+					s.Failures[sc.Name] = entry
+				}
+				entry.Conclusion = sc.Conclusion
+				entry.Revision = revision
+				entry.LastRerunRunID = runID
+				entry.Reruns++
+				entry.Updated = now
+			}
+		}); err != nil {
+			return false, "", err
+		}
+		if err := rerunner.rerunFailedJobs(ctx, runID); err != nil {
+			if log != nil {
+				log.Warn("Could not rerun failed workflow jobs", "check", c.Name, "run_id", runID, "error", err)
+			}
+			continue
+		}
+		reranRuns[runID] = true
+		alreadyReranRun[runID] = true
+		for _, sc := range sharing {
+			reranNames = append(reranNames, sc.Name)
+		}
+		reranIDs = append(reranIDs, runID)
+		if log != nil {
+			log.Info("Reran failed workflow jobs before repair", "check", c.Name, "run_id", runID, "conclusion", c.Conclusion)
+		}
+	}
+	if len(reranIDs) == 0 {
+		return false, "", nil
+	}
+	return true, fmt.Sprintf("Reran failed jobs for %s (run %d) to check for a transient failure before repairing.", strings.Join(reranNames, ", "), reranIDs[0]), nil
+}
+
+// selectPRRepairTarget chooses one failing check to repair in PR mode.
+// Each check keeps an independent budget and PR branch keyed by its own
+// signature, so a second flaky check never resets or duplicates an existing
+// repair PR. Checks whose open repair PR is pending/green are skipped so other
+// failing checks can still make progress.
+func selectPRRepairTarget(ctx context.Context, cfg Config, saved *State, failing []Check) (selected Check, sig string, attempts int, lastFailure string, waitingPR string, exhausted bool) {
+	sorted := append([]Check(nil), failing...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Name < sorted[j].Name })
+
+	var firstWaitingPR string
+	var firstWaitingAttempts int
+	var maxExhaustedAttempts int
+	var maxExhaustedFailure string
+
+	for _, c := range sorted {
+		cSig := failureSignature(Checks{Failing: []Check{c}})
+		cAttempts := 0
+		cLastFailure := ""
+		if saved != nil {
+			if saved.Failures != nil {
+				if cf := saved.Failures[c.Name]; cf != nil {
+					cAttempts = cf.Attempts
+					cLastFailure = cf.Failure
+				}
+			}
+			// Migrate legacy single-signature state when this check matches.
+			if cAttempts == 0 && saved.Signature == cSig && saved.Attempts > 0 {
+				cAttempts = saved.Attempts
+				cLastFailure = saved.Failure
+			}
+		}
+		if pr := openRepairPRInfo(ctx, cfg, cSig); pr != nil && pr.URL != "" {
+			if !pr.ChecksFailing {
+				if firstWaitingPR == "" {
+					firstWaitingPR = pr.URL
+					firstWaitingAttempts = cAttempts
+				}
+				continue
+			}
+			// The open repair PR's own CI failed; allow a follow-up attempt if
+			// budget remains instead of letting the broken PR sit forever.
+		}
+		if cAttempts >= cfg.MaxRepairs {
+			if cAttempts >= maxExhaustedAttempts {
+				maxExhaustedAttempts = cAttempts
+				maxExhaustedFailure = cLastFailure
+			}
+			continue
+		}
+		return c, cSig, cAttempts, cLastFailure, "", false
+	}
+	if firstWaitingPR != "" {
+		return Check{}, "", firstWaitingAttempts, "", firstWaitingPR, false
+	}
+	return Check{}, "", maxExhaustedAttempts, maxExhaustedFailure, "", true
 }
 
 // repair runs one agent attempt against the exact failing revision in a private
@@ -349,6 +647,10 @@ type repairGuard func(context.Context, string) (needed bool, detail string, err 
 // different families so the two duties can repair at the same time without
 // sharing a checkout.
 func repairAt(ctx context.Context, cfg Config, revision, prompt, message string, checkLatest bool, repairKey string, kind workspace.Kind, guard repairGuard, log *slog.Logger, agent Agent) (string, error) {
+	return repairOnto(ctx, cfg, cfg.Branch, revision, prompt, message, checkLatest, repairKey, kind, guard, log, agent)
+}
+
+func repairOnto(ctx context.Context, cfg Config, targetBranch, revision, prompt, message string, checkLatest bool, repairKey string, kind workspace.Kind, guard repairGuard, log *slog.Logger, agent Agent) (string, error) {
 	report := observe(ctx)
 	if cfg.Timeout > 0 {
 		var cancel context.CancelFunc
@@ -490,8 +792,11 @@ func repairAt(ctx context.Context, cfg Config, revision, prompt, message string,
 		}
 		return url, nil
 	}
-	report(Progress{Phase: "publishing", Task: "Pushing " + short(committed) + " to " + cfg.Branch})
-	if err := work.publish(ctx, committed); err != nil {
+	if targetBranch == "" {
+		targetBranch = cfg.Branch
+	}
+	report(Progress{Phase: "publishing", Task: "Pushing " + short(committed) + " to " + targetBranch})
+	if err := work.publishBranch(ctx, committed, targetBranch); err != nil {
 		if cause := repairCanceled(ctx); cause != nil {
 			return "", cause
 		}
@@ -500,12 +805,27 @@ func repairAt(ctx context.Context, cfg Config, revision, prompt, message string,
 	return committed, nil
 }
 
+type repairPR struct {
+	Number        int
+	URL           string
+	ChecksFailing bool
+}
+
 // openRepairPR returns the URL of an open pull request for this failure
-// signature. A lookup failure is not fatal: the caller falls back to starting a
-// new attempt, which will reuse the same branch if the PR is still open.
+// signature.
 func openRepairPR(ctx context.Context, cfg Config, signature string) string {
+	if pr := openRepairPRInfo(ctx, cfg, signature); pr != nil {
+		return pr.URL
+	}
+	return ""
+}
+
+// openRepairPRInfo inspects an open repair PR for this failure signature,
+// including whether the PR's own status checks failed. A lookup failure is not
+// fatal; plain URL output from minimal test doubles is also accepted.
+func openRepairPRInfo(ctx context.Context, cfg Config, signature string) *repairPR {
 	if cfg.RepairMode != "pr" || cfg.GitHubRepo() == "" || signature == "" {
-		return ""
+		return nil
 	}
 	branch := "repo-bot/repair-" + short(signature)
 	env := map[string]string{"GH_PROMPT_DISABLED": "1", "GH_PAGER": "cat"}
@@ -513,15 +833,97 @@ func openRepairPR(ctx context.Context, cfg Config, signature string) string {
 		env["GH_HOST"] = cfg.GitHub.Host
 	}
 	out, err := osrun.Run(ctx, "", env,
-		"gh", "pr", "list", "--repo", cfg.GitHubRepo(), "--head", branch, "--state", "open", "--json", "url", "--jq", ".[0].url")
+		"gh", "pr", "list", "--repo", cfg.GitHubRepo(), "--head", branch, "--state", "open", "--json", "number,url,statusCheckRollup")
 	if err != nil {
-		return ""
+		return nil
 	}
-	url := strings.TrimSpace(out)
-	if !strings.HasPrefix(url, "https://") {
-		return ""
+	trimmed := strings.TrimSpace(out)
+	if trimmed == "" {
+		return nil
 	}
-	return url
+	if strings.HasPrefix(trimmed, "https://") {
+		return &repairPR{URL: trimmed}
+	}
+	var prs []struct {
+		Number int    `json:"number"`
+		URL    string `json:"url"`
+		Rollup []struct {
+			Status     string `json:"status"`
+			Conclusion string `json:"conclusion"`
+			State      string `json:"state"`
+		} `json:"statusCheckRollup"`
+	}
+	if err := json.Unmarshal([]byte(trimmed), &prs); err != nil || len(prs) == 0 || !strings.HasPrefix(prs[0].URL, "https://") {
+		return nil
+	}
+	pr := &repairPR{Number: prs[0].Number, URL: prs[0].URL}
+	for _, item := range prs[0].Rollup {
+		if strings.EqualFold(item.Status, "COMPLETED") && failingConclusion(strings.ToLower(item.Conclusion)) {
+			pr.ChecksFailing = true
+			break
+		}
+		if strings.EqualFold(item.State, "FAILURE") || strings.EqualFold(item.State, "ERROR") {
+			pr.ChecksFailing = true
+			break
+		}
+	}
+	return pr
+}
+
+// closeRecoveredRepairPRs closes obsolete open repair PRs whose failing check
+// has recovered on head. Passing recovered==nil means the entire branch is
+// green and every tracked repair PR should be closed. Best-effort: failures
+// are logged and never block a healthy observation.
+func closeRecoveredRepairPRs(ctx context.Context, cfg Config, saved *State, recovered []string, head string, log *slog.Logger) {
+	if cfg.RepairMode != "pr" || cfg.GitHubRepo() == "" || saved == nil {
+		return
+	}
+	sigs := make(map[string]string) // signature -> check label
+	if recovered == nil {
+		for name, cf := range saved.Failures {
+			if cf != nil && cf.Signature != "" && cf.Pushed != "" {
+				sigs[cf.Signature] = name
+			}
+		}
+		if saved.Signature != "" && strings.HasPrefix(saved.Pushed, "https://") {
+			if _, exists := sigs[saved.Signature]; !exists {
+				sigs[saved.Signature] = cfg.Branch
+			}
+		}
+	} else {
+		for _, name := range recovered {
+			if cf := saved.Failures[name]; cf != nil && cf.Signature != "" && cf.Pushed != "" {
+				sigs[cf.Signature] = name
+			}
+		}
+	}
+	if len(sigs) == 0 {
+		return
+	}
+	env := map[string]string{"GH_PROMPT_DISABLED": "1", "GH_PAGER": "cat"}
+	if cfg.GitHub.Host != "" {
+		env["GH_HOST"] = cfg.GitHub.Host
+	}
+	for sig, label := range sigs {
+		pr := openRepairPRInfo(ctx, cfg, sig)
+		if pr == nil || pr.URL == "" {
+			continue
+		}
+		target := pr.URL
+		if pr.Number > 0 {
+			target = fmt.Sprintf("%d", pr.Number)
+		}
+		comment := fmt.Sprintf("Closing obsolete repair PR: `%s` is passing again on `%s` at `%s`.", label, cfg.Branch, short(head))
+		if _, err := osrun.Run(ctx, "", env, "gh", "pr", "close", target, "--repo", cfg.GitHubRepo(), "--delete-branch", "--comment", comment); err != nil {
+			if log != nil {
+				log.Debug("Could not close obsolete repair PR", "pr", target, "error", err)
+			}
+			continue
+		}
+		if log != nil {
+			log.Info("Closed obsolete repair PR after recovery", "pr", pr.URL, "check", label, "head", short(head))
+		}
+	}
 }
 
 // repairGuardFor builds the guard for a branch failure. Green checks always make

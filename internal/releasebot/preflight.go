@@ -33,10 +33,18 @@ type PublishabilityCheck struct {
 }
 
 func (p *PublicationPlan) validate() error {
+	return p.validateWithOptions(false)
+}
+
+func (p *PublicationPlan) validateWithOptions(skipAuth bool) error {
 	if p == nil || !fullHash.MatchString(p.Commit) || p.Tag == "" || len(p.Destinations) == 0 {
 		return errors.New("preflight must identify a full prepared commit, tag and every publication destination")
 	}
 	names := make(map[string]bool)
+	requiredKinds := []string{"build", "authorization", "version"}
+	if skipAuth {
+		requiredKinds = []string{"build", "version"}
+	}
 	for _, d := range p.Destinations {
 		if d.Name == "" || d.Kind == "" || d.Version == "" || d.Environment == "" || names[d.Name] {
 			return errors.New("each destination requires a unique name, kind, version and actual publishing environment")
@@ -52,7 +60,7 @@ func (p *PublicationPlan) validate() error {
 			}
 			seen[check.Kind] = true
 		}
-		for _, kind := range []string{"build", "authorization", "version"} {
+		for _, kind := range requiredKinds {
 			if !seen[kind] {
 				return fmt.Errorf("destination %s lacks a %s check", d.Name, kind)
 			}
@@ -62,6 +70,9 @@ func (p *PublicationPlan) validate() error {
 }
 
 func (e *engine) publishAttempt(ctx context.Context, s *State) (Result, error) {
+	if e.workflowModeEnabled() {
+		return e.workflowPublishAttempt(ctx, s)
+	}
 	// Preparation may repair source/CI; publication uses a separate fresh session
 	// and may only publish the exact plan that passed the gate.
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(e.config.Timeout))
@@ -156,8 +167,12 @@ func (e *engine) publishAttempt(ctx context.Context, s *State) (Result, error) {
 	result.Plan = job.Plan
 	return result, nil
 }
+func (e *engine) skipAuthProbes() bool {
+	return e.config.Workflow != nil && e.config.Workflow.SkipPreflightAuthProbes
+}
+
 func (e *engine) validatePlan(plan *PublicationPlan) error {
-	if err := plan.validate(); err != nil {
+	if err := plan.validateWithOptions(e.skipAuthProbes()); err != nil {
 		return err
 	}
 	if e.config.GitHubRepo() != "" && len(e.config.GitHub.Workflows) == 0 && len(plan.GitHubWorkflows) == 0 {
@@ -180,7 +195,7 @@ func (e *engine) validatePublicationCheckpoint(ctx context.Context, s *State) er
 	return e.validatePublicationChecks(ctx, s.Job.Target, s.Job.Plan, s)
 }
 func (e *engine) validatePublicationChecks(ctx context.Context, target string, plan *PublicationPlan, state *State) error {
-	if err := plan.validate(); err != nil {
+	if err := plan.validateWithOptions(e.skipAuthProbes()); err != nil {
 		return err
 	}
 	if _, err := e.git.git(ctx, "check-ref-format", "refs/tags/"+plan.Tag); err != nil {
@@ -197,7 +212,10 @@ func (e *engine) validatePublicationChecks(ctx context.Context, target string, p
 	// happens after publication.
 	if state != nil && state.Job.WorkBranch != "" {
 		if err := e.git.contains(ctx, "refs/heads/"+state.Job.WorkBranch, plan.Commit); err != nil {
-			return fmt.Errorf("prepared commit is not on the release branch %s: %w", state.Job.WorkBranch, err)
+			_, _ = e.git.git(ctx, "fetch", "--no-tags", "origin", "+refs/heads/"+state.Job.WorkBranch+":refs/remotes/origin/"+state.Job.WorkBranch)
+			if remoteErr := e.git.contains(ctx, "refs/remotes/origin/"+state.Job.WorkBranch, plan.Commit); remoteErr != nil {
+				return fmt.Errorf("prepared commit is not on the release branch %s: %w", state.Job.WorkBranch, err)
+			}
 		}
 	} else if err := e.git.contains(ctx, e.git.branchRef(), plan.Commit); err != nil {
 		return fmt.Errorf("prepared commit is not on the configured release branch: %w", err)
@@ -207,12 +225,15 @@ func (e *engine) validatePublicationChecks(ctx context.Context, target string, p
 	}
 	encoded, _ := json.Marshal(plan)
 	env := map[string]string{"RELEASE_COMMIT": plan.Commit, "RELEASE_TAG": plan.Tag, "RELEASE_TARGET": target, "RELEASE_PLAN_JSON": string(encoded)}
-	for destinationIndex, destination := range plan.Destinations {
+	for _, destination := range plan.Destinations {
 		env["RELEASE_DESTINATION"] = destination.Name
+		destEncoded, _ := json.Marshal(destination)
 		for index, check := range destination.Checks {
-			// Bind cached build success to the full plan, target and check position.
+			// Bind cached build success to this destination, commit, tag,
+			// target and check position. Changing one destination never
+			// invalidates cached build checks for another destination.
 			// Authorization, version and unknown check kinds are always live.
-			key := fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%s\n%s\n%d\n%d", encoded, target, destinationIndex, index))))
+			key := fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%s\n%s\n%s\n%s\n%d", plan.Commit, plan.Tag, target, destEncoded, index))))
 			var record *CheckRecord
 			if state != nil {
 				state.Job.Checks = append(state.Job.Checks, CheckRecord{Destination: destination.Name, Kind: check.Kind, Started: e.now().UTC()})

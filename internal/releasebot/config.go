@@ -77,6 +77,36 @@ type Config struct {
 	// each invocation and is required with a command.
 	Notify        []string `json:"notify,omitempty"`
 	NotifyTimeout Duration `json:"notify_timeout,omitempty"`
+	// Workflow optionally enables Go-driven GitHub Actions job orchestration
+	// (dispatch, per-job polling, automatic rerun-failed-jobs, targeted repair
+	// reruns, and draft promotion) instead of long LLM polling loops.
+	Workflow *WorkflowConfig `json:"workflow,omitempty"`
+}
+
+// WorkflowConfig configures Go-driven GitHub Actions orchestration for a
+// release. All fields are optional; even when Workflow is nil, the verifier
+// still performs bounded rerun-failed-jobs on failed publication workflows.
+type WorkflowConfig struct {
+	// Workflow is the release workflow filename or name (e.g. "release.yml").
+	// When set, Go drives CI/dispatch/repair/publish orchestration directly.
+	Workflow string `json:"workflow,omitempty"`
+	// ProbeWorkflow is an optional workflow_dispatch workflow used during the
+	// repair loop to re-run only broken jobs without rebuilding passing ones.
+	ProbeWorkflow string `json:"probe_workflow,omitempty"`
+	// JobInput is the workflow_dispatch input name (e.g. "jobs" or "targets")
+	// that receives the comma-separated list of broken job names on targeted
+	// reruns.
+	JobInput string `json:"job_input,omitempty"`
+	// MaxJobReruns bounds automatic rerun-failed-jobs calls per workflow run
+	// (default 2).
+	MaxJobReruns int `json:"max_job_reruns,omitempty"`
+	// PromoteOnGreen undrafts the workflow's draft GitHub release once all
+	// jobs succeed instead of running a second full matrix on tag push.
+	PromoteOnGreen bool `json:"promote_on_green,omitempty"`
+	// SkipPreflightAuthProbes allows PublicationPlans without LLM-invented
+	// authorization probe commands (relying on workflow execution + version
+	// checks instead).
+	SkipPreflightAuthProbes bool `json:"skip_preflight_auth_probes,omitempty"`
 }
 
 func DefaultConfig() Config {
@@ -245,6 +275,9 @@ func (c Config) Validate() error {
 	}
 	if c.Quiet < 0 || c.MinimumGap < 0 || c.Burst < 0 || c.Attempts < 1 || c.MinimumGap > c.Daily {
 		return errors.New("invalid schedule or retry limits")
+	}
+	if c.Workflow != nil && c.Workflow.MaxJobReruns < 0 {
+		return errors.New("workflow.max_job_reruns must be non-negative")
 	}
 	return nil
 }

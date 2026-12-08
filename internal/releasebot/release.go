@@ -179,11 +179,26 @@ func (e *engine) cycle(ctx context.Context, force bool) error {
 	e.report(s, "fetching", "Checking repository for changes")
 	e.log.Info("Checking repository for changes")
 	if e.starting {
-		// A job checkout survives neither a crash nor a restart: recreate it
-		// from the fetched branch. The pending job and its pushed work branch
-		// are the durable record.
-		if err := e.git.recreate(ctx); err != nil {
+		// A job checkout survives neither a crash nor a restart: wipe it and
+		// create a brand-new spotless worktree from the fetched remote. When a
+		// prepared plan already exists on the job's release branch, materialize
+		// the clean worktree at that release branch's immutable tip so an
+		// advancing default branch never invalidates a valid pushed release
+		// commit while still rejecting any uncommitted local dirt.
+		fetchBranch, checkoutRef := "", ""
+		if s != nil && s.Job != nil && s.Job.WorkBranch != "" && s.Job.Plan != nil && !s.Job.NeedsPreparation {
+			fetchBranch = s.Job.WorkBranch
+			checkoutRef = "refs/heads/" + s.Job.WorkBranch
+		}
+		if err := e.git.recreateAt(ctx, fetchBranch, ""); err != nil {
 			return err
+		}
+		if checkoutRef != "" {
+			if tip := e.git.workBranchTip(ctx, fetchBranch); tip != "" {
+				if err := e.git.advanceTo(ctx, tip); err != nil {
+					return err
+				}
+			}
 		}
 	} else if err := e.git.open(ctx); err != nil {
 		return err
@@ -443,7 +458,7 @@ func (e *engine) resume(ctx context.Context, s *State) error {
 		e.report(s, "reconciling", "Verifying previous publication: "+candidate.Tag)
 		e.log.Info("Reconciling previous publication", "tag", candidate.Tag)
 		if err := e.verify(ctx, j.Target, *candidate); err == nil {
-			return e.finish(s, *candidate)
+			return e.finish(ctx, s, *candidate)
 		} else {
 			if errors.Is(ctx.Err(), context.Canceled) {
 				return e.interrupted(ctx, s, false)
@@ -458,7 +473,7 @@ func (e *engine) resume(ctx context.Context, s *State) error {
 				j.NeedsPreparation = true
 				e.log.Info("Repeated publication verification failure; requesting preparation repair", "tag", candidate.Tag, "failure", j.Failure)
 			}
-			if candidate == j.Candidate || j.Failure == "" {
+			if candidate == j.Candidate || (j.Failure == "" && j.Phase != "ci" && j.Phase != "repairing") {
 				j.Failure = err.Error()
 			}
 		}
@@ -498,7 +513,7 @@ func (e *engine) resume(ctx context.Context, s *State) error {
 		e.report(s, "verifying", "Verifying published release: "+r.Tag)
 		err = e.verify(ctx, j.Target, r)
 		if err == nil {
-			return e.finish(s, r)
+			return e.finish(ctx, s, r)
 		}
 	}
 	if errors.Is(ctx.Err(), context.Canceled) {
@@ -576,14 +591,20 @@ func (e *engine) verify(ctx context.Context, target string, r Result) error {
 		if r.Plan != nil {
 			verifier.config.GitHub.Workflows = append(verifier.config.GitHub.Workflows, r.Plan.GitHubWorkflows...)
 		}
-		if err := verifier.verify(ctx, r); err != nil {
+		var onJobs jobsObserver
+		var tryRerun rerunDecider
+		if e.state != nil && e.state.Job != nil {
+			onJobs = e.recordWorkflowJobs
+			tryRerun = e.makeRerunDecider(verifier)
+		}
+		if err := verifier.verifyWithHooks(ctx, r, onJobs, tryRerun); err != nil {
 			return err
 		}
 	}
 	if r.Plan == nil {
 		return errors.New("publication has no validated destination plan")
 	}
-	if err := r.Plan.validate(); err != nil {
+	if err := r.Plan.validateWithOptions(e.skipAuthProbes()); err != nil {
 		return err
 	}
 	if r.Plan.Commit != r.Commit || r.Plan.Tag != r.Tag {
@@ -613,7 +634,86 @@ func (e *engine) verify(ctx context.Context, target string, r Result) error {
 		return nil
 	})
 }
-func (e *engine) finish(s *State, r Result) error {
+
+const defaultMaxJobReruns = 2
+
+func (e *engine) maxJobReruns() int {
+	if e.config.Workflow != nil && e.config.Workflow.MaxJobReruns > 0 {
+		return e.config.Workflow.MaxJobReruns
+	}
+	return defaultMaxJobReruns
+}
+
+func (e *engine) recordWorkflowJobs(records []WorkflowJobRecord) {
+	if e.state == nil || e.state.Job == nil || len(records) == 0 {
+		return
+	}
+	if reflect.DeepEqual(e.state.Job.WorkflowJobs, records) {
+		return
+	}
+	e.state.Job.WorkflowJobs = records
+	if len(records) > 0 {
+		e.state.Job.ActiveRunID = records[0].RunID
+	}
+	_ = e.save(e.state)
+}
+
+// makeRerunDecider builds a bounded, durable rerun-failed-jobs controller.
+// Every rerun is persisted to state.json BEFORE invoking GitHub so restarts
+// can never infinite-loop, and each (run_id, run_attempt) is triggered at most
+// once.
+func (e *engine) makeRerunDecider(gh github) rerunDecider {
+	// Track recent in-process reruns so GitHub's brief eventual-consistency
+	// lag before flipping status=queued does not cause a premature failure or
+	// duplicate POST.
+	gracePolls := make(map[string]int)
+	return func(ctx context.Context, run workflowRun, failedJobs []workflowJob) (bool, error) {
+		if e.state == nil || e.state.Job == nil || run.ID <= 0 || len(failedJobs) == 0 {
+			return false, nil
+		}
+		job := e.state.Job
+		if job.JobReruns == nil {
+			job.JobReruns = make(map[string]int)
+		}
+		attemptKey := fmt.Sprintf("attempt:%d:%d", run.ID, run.Attempt)
+		runKey := fmt.Sprintf("run:%d", run.ID)
+		if job.JobReruns[attemptKey] > 0 {
+			if gracePolls[attemptKey] > 0 && gracePolls[attemptKey] < 3 {
+				gracePolls[attemptKey]++
+				return true, nil
+			}
+			return false, nil
+		}
+		if job.JobReruns[runKey] >= e.maxJobReruns() {
+			return false, nil
+		}
+		// Persist the consumed rerun budget BEFORE calling GitHub.
+		job.JobReruns[runKey]++
+		job.JobReruns[attemptKey] = 1
+		if err := e.save(e.state); err != nil {
+			return false, err
+		}
+		if err := gh.rerunFailedJobs(ctx, run.ID); err != nil {
+			if e.log != nil {
+				e.log.Warn("Could not rerun failed workflow jobs", "run_id", run.ID, "attempt", run.Attempt, "error", err)
+			}
+			return false, nil
+		}
+		gracePolls[attemptKey] = 1
+		names := make([]string, 0, len(failedJobs))
+		for _, fj := range failedJobs {
+			names = append(names, fj.Name)
+		}
+		if e.log != nil {
+			e.log.Info("Reran failed workflow jobs only", "workflow", run.Name, "run_id", run.ID, "attempt", run.Attempt, "failed_jobs", names)
+		}
+		e.report(e.state, e.state.Job.Phase, fmt.Sprintf("Rerunning failed jobs for %s (run %d)", run.Name, run.ID))
+		return true, nil
+	}
+}
+
+func (e *engine) finish(ctx context.Context, s *State, r Result) error {
+	e.ensureMergeBack(ctx, s, &r)
 	now := e.now().UTC()
 	var event *NotificationEvent
 	if s.Job != nil {
@@ -635,4 +735,40 @@ func (e *engine) finish(s *State, r Result) error {
 	e.report(s, "complete", "Release verified: "+r.Tag)
 	e.log.Info("release verified", "tag", r.Tag, "commit", r.Commit, "url", r.URL)
 	return nil
+}
+
+// ensureMergeBack opens a pull request from the release work branch back to
+// the configured default branch whenever the verified release commit is not yet
+// contained in origin/<branch>. Best-effort: an already-verified immutable
+// release is never rolled back if PR creation fails.
+func (e *engine) ensureMergeBack(ctx context.Context, s *State, r *Result) {
+	if e.config.GitHubRepo() == "" || s == nil || s.Job == nil || s.Job.WorkBranch == "" || s.Job.MergeBackPR != "" || r == nil || r.Commit == "" {
+		return
+	}
+	if e.git.contains(ctx, e.git.branchRef(), r.Commit) == nil {
+		return
+	}
+	e.report(s, "merging_back", "Opening merge-back PR for "+r.Tag)
+	_, _ = e.git.git(ctx, "push", "origin", r.Commit+":refs/heads/"+s.Job.WorkBranch)
+	title := fmt.Sprintf("Merge release %s back into %s", r.Tag, e.config.Branch)
+	body := fmt.Sprintf("Release `%s` has been published and verified at `%s`.\n\nThis pull request merges the version bump and release fixes from `%s` back into `%s`.",
+		r.Tag, r.Commit, s.Job.WorkBranch, e.config.Branch)
+	prURL, err := e.github.ensureMergeBackPR(ctx, s.Job.WorkBranch, e.config.Branch, title, body)
+	if err != nil {
+		if e.log != nil {
+			e.log.Warn("Could not open post-release merge-back pull request", "tag", r.Tag, "work_branch", s.Job.WorkBranch, "error", err)
+		}
+		return
+	}
+	if prURL != "" {
+		s.Job.MergeBackPR = prURL
+		if r.Detail == "" {
+			r.Detail = "merge-back PR: " + prURL
+		} else if !strings.Contains(r.Detail, prURL) {
+			r.Detail += " (merge-back PR: " + prURL + ")"
+		}
+		if e.log != nil {
+			e.log.Info("Opened post-release merge-back pull request", "tag", r.Tag, "pr", prURL)
+		}
+	}
 }

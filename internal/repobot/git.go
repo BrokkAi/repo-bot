@@ -129,10 +129,17 @@ func (g checkout) publishPR(ctx context.Context, commit, repairKey, message stri
 // publish fast-forwards the branch to the repair. Git refuses anything else, so
 // a branch that moved while the agent worked is left alone and observed again.
 func (g checkout) publish(ctx context.Context, revision string) error {
+	return g.publishBranch(ctx, revision, g.config.Branch)
+}
+
+func (g checkout) publishBranch(ctx context.Context, revision, branch string) error {
 	if !SHA(revision) {
 		return errors.New("invalid revision to publish")
 	}
-	_, err := g.git(ctx, "push", "origin", revision+":refs/heads/"+g.config.Branch)
+	if branch == "" {
+		branch = g.config.Branch
+	}
+	_, err := g.git(ctx, "push", "origin", revision+":refs/heads/"+branch)
 	return err
 }
 

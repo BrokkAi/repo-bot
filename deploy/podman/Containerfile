@@ -8,12 +8,15 @@ FROM ${REPO_BOT_IMAGE}
 ARG CODEX_ACP_VERSION=1.11.0
 
 USER root
-RUN apk add --no-cache bash make nodejs npm \
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends bash make nodejs npm \
+ && rm -rf /var/lib/apt/lists/* \
  && npm install -g "@agentclientprotocol/codex-acp@${CODEX_ACP_VERSION}" \
  && npm cache clean --force \
  && mkdir -p /etc/repo-bot \
  && git config --system \
-      credential.https://github.com.helper '!gh auth git-credential'
+      credential.https://github.helper '!gh auth git-credential'
 
 # Language toolchains come from the `tools` field in repo-bot.json; the bot
 # installs those pinned recipes at startup. Add any other system packages the

@@ -40,6 +40,21 @@ type CheckRecord struct {
 	Cached      bool      `json:"cached,omitempty"`
 }
 
+// WorkflowJobRecord captures the live state of one GitHub Actions job for the
+// active release workflow run. Persisted so the dashboard shows per-job
+// progress and restarts know which jobs passed, failed, or were retried.
+type WorkflowJobRecord struct {
+	RunID      int64     `json:"run_id"`
+	JobID      int64     `json:"job_id,omitempty"`
+	Workflow   string    `json:"workflow,omitempty"`
+	Name       string    `json:"name"`
+	Status     string    `json:"status"`
+	Conclusion string    `json:"conclusion,omitempty"`
+	Started    time.Time `json:"started,omitempty"`
+	Ended      time.Time `json:"ended,omitempty"`
+	Reruns     int       `json:"reruns,omitempty"`
+}
+
 type Job struct {
 	Target       string        `json:"target"`
 	WorkBranch   string        `json:"work_branch,omitempty"`
@@ -62,6 +77,19 @@ type Job struct {
 	BuildChecks      map[string]bool  `json:"build_checks,omitempty"`
 	ValidatedAt      time.Time        `json:"validated_at,omitempty"`
 	NeedsPreparation bool             `json:"needs_preparation,omitempty"`
+	// JobReruns bounds automatic rerun-failed-jobs calls across restarts.
+	// Entries are recorded durably BEFORE triggering a GitHub Actions rerun.
+	JobReruns    map[string]int      `json:"job_reruns,omitempty"`
+	WorkflowJobs []WorkflowJobRecord `json:"workflow_jobs,omitempty"`
+	ActiveRunID  int64               `json:"active_run_id,omitempty"`
+	// LastFullSHA is the commit on WorkBranch where the full release matrix
+	// last ran, and PassingJobs records which jobs passed on that commit.
+	LastFullSHA string            `json:"last_full_sha,omitempty"`
+	PassingJobs map[string]string `json:"passing_jobs,omitempty"`
+	// BrokenJobs lists the specific failing job names being targeted for
+	// surgical repair and selective re-verification.
+	BrokenJobs  []string `json:"broken_jobs,omitempty"`
+	MergeBackPR string   `json:"merge_back_pr,omitempty"`
 }
 type State struct {
 	History        []VerifiedReceipt `json:"history,omitempty"`
@@ -196,5 +224,7 @@ func RetryForRepair(cfg Config) error {
 	s.Job.BuildChecks = nil
 	s.Job.ValidatedAt = time.Time{}
 	s.Job.Interruption = ""
+	s.Job.ActiveRunID = 0
+	s.Job.WorkflowJobs = nil
 	return writeState(cfg, s)
 }

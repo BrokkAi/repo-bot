@@ -17,6 +17,7 @@ import (
 
 	"github.com/BrokkAi/acp-go/runner"
 
+	"github.com/BrokkAi/repo-bot/internal/releasebot"
 	"github.com/BrokkAi/repo-bot/internal/toolchain"
 )
 
@@ -127,10 +128,18 @@ type ReleaseConfig struct {
 	Triage *bool `json:"triage,omitempty"`
 	// Preflight is the operator's publishability command, run before publishing.
 	Preflight []string `json:"preflight,omitempty"`
+	// Verify is an optional post-publication verification command run after the
+	// release is published. It is deliberately separate from the top-level
+	// branch repair verify command.
+	Verify []string `json:"verify,omitempty"`
 	// Workflows and Assets are the workflow runs and release assets that must
 	// exist before a release counts as verified.
 	Workflows []string `json:"workflows,omitempty"`
 	Assets    []string `json:"assets,omitempty"`
+	// Workflow optionally enables Go-driven GitHub Actions job orchestration
+	// (dispatch, per-job polling, rerun-failed-jobs, targeted repair reruns,
+	// and draft promotion).
+	Workflow *releasebot.WorkflowConfig `json:"workflow,omitempty"`
 }
 
 func DefaultConfig() Config {

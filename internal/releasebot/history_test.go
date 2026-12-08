@@ -23,7 +23,7 @@ func TestHistoryFinishPersistsReceiptsAndBaseline(t *testing.T) {
 		plan.Destinations[0].Checks[0].Evidence = fmt.Sprintf("evidence %d", i)
 		r := Result{Status: "released", Tag: plan.Tag, Commit: plan.Commit, URL: "https://example.invalid/" + plan.Tag, Plan: plan}
 		s.Job = &Job{Target: r.Commit}
-		if err := f.engine.finish(s, r); err != nil {
+		if err := f.engine.finish(context.Background(), s, r); err != nil {
 			t.Fatal(err)
 		}
 		plan.Destinations[0].Version = "mutated"
@@ -42,7 +42,7 @@ func TestHistoryFinishPersistsReceiptsAndBaseline(t *testing.T) {
 		}
 	}
 	before := s.VerifiedHistory()
-	if err := f.engine.finish(s, *s.LastResult); err != nil {
+	if err := f.engine.finish(context.Background(), s, *s.LastResult); err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(before, fixtureState(t, f).VerifiedHistory()) {

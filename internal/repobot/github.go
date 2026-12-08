@@ -39,6 +39,15 @@ func (g githubClient) api(ctx context.Context, method, path string, out any) err
 
 func (g githubClient) path(suffix string) string { return "repos/" + g.config.GitHubRepo() + suffix }
 
+// rerunFailedJobs asks GitHub Actions to rerun only the failed jobs of runID,
+// preserving all passing jobs in that workflow run.
+func (g githubClient) rerunFailedJobs(ctx context.Context, runID int64) error {
+	if runID <= 0 {
+		return errors.New("invalid workflow run id")
+	}
+	return g.api(ctx, "POST", g.path(fmt.Sprintf("/actions/runs/%d/rerun-failed-jobs", runID)), nil)
+}
+
 // graphql runs one query through the same gh credential the REST calls use.
 // Variables go through gh's own JSON encoding, so a cursor containing spaces
 // or punctuation needs no escaping here.
@@ -332,6 +341,11 @@ type Check struct {
 	Conclusion string
 	Summary    string
 	URL        string
+	// RunID and JobID are populated when the check comes from a GitHub Actions
+	// workflow run (parsed from details_url or check-run ID). Zero for legacy
+	// commit statuses or non-Actions checks.
+	RunID int64
+	JobID int64
 }
 
 // Checks is the whole reported verdict for one revision.
@@ -341,6 +355,9 @@ type Checks struct {
 	// "unreported" when the revision has no checks at all.
 	State   string
 	Failing []Check
+	// Passing lists the check/status names that concluded successfully (or
+	// neutral/skipped) on this revision. Used for per-check recovery tracking.
+	Passing []string
 }
 
 func failingConclusion(value string) bool {
@@ -349,6 +366,63 @@ func failingConclusion(value string) bool {
 		return true
 	}
 	return false
+}
+
+// transientConclusion reports conclusions that indicate infrastructure, runner,
+// or timeout failures rather than deterministic code bugs.
+func transientConclusion(value string) bool {
+	switch value {
+	case "timed_out", "startup_failure", "stale":
+		return true
+	}
+	return false
+}
+
+var actionsRunURLPattern = regexp.MustCompile(`/actions/runs/([0-9]+)(?:/jobs?/([0-9]+))?`)
+
+func parseActionsURL(raw string) (runID, jobID int64) {
+	m := actionsRunURLPattern.FindStringSubmatch(raw)
+	if len(m) < 2 {
+		return 0, 0
+	}
+	for _, ch := range m[1] {
+		runID = runID*10 + int64(ch-'0')
+	}
+	if len(m) >= 3 && m[2] != "" {
+		for _, ch := range m[2] {
+			jobID = jobID*10 + int64(ch-'0')
+		}
+	}
+	return runID, jobID
+}
+
+// latestCheckRuns keeps only the latest check run per name so an older failed
+// check run from a previous check suite cannot mask a newer passing re-run on
+// the same revision.
+func latestCheckRuns(runs []checkRun) []checkRun {
+	if len(runs) <= 1 {
+		return runs
+	}
+	order := make([]string, 0, len(runs))
+	byName := make(map[string]checkRun, len(runs))
+	for _, r := range runs {
+		prev, exists := byName[r.Name]
+		if !exists {
+			order = append(order, r.Name)
+			byName[r.Name] = r
+			continue
+		}
+		// Keep the higher ID; when IDs are equal (e.g. omitted in synthetic
+		// fixtures), keep the later entry.
+		if r.ID >= prev.ID {
+			byName[r.Name] = r
+		}
+	}
+	out := make([]checkRun, 0, len(order))
+	for _, name := range order {
+		out = append(out, byName[name])
+	}
+	return out
 }
 
 // checks reads both check runs and commit statuses for a revision. A revision
@@ -363,6 +437,7 @@ func (g githubClient) checks(ctx context.Context, revision string) (Checks, erro
 	if err != nil {
 		return out, err
 	}
+	runs = latestCheckRuns(runs)
 	reported, pending := 0, false
 	for _, r := range runs {
 		reported++
@@ -371,7 +446,20 @@ func (g githubClient) checks(ctx context.Context, revision string) (Checks, erro
 			continue
 		}
 		if failingConclusion(r.Conclusion) {
-			out.Failing = append(out.Failing, Check{Name: r.Name, Conclusion: r.Conclusion, Summary: summarize(r.Output.Title, r.Output.Summary), URL: r.DetailsURL})
+			runID, jobID := parseActionsURL(r.DetailsURL)
+			if jobID == 0 {
+				jobID = r.ID
+			}
+			out.Failing = append(out.Failing, Check{
+				Name:       r.Name,
+				Conclusion: r.Conclusion,
+				Summary:    summarize(r.Output.Title, r.Output.Summary),
+				URL:        r.DetailsURL,
+				RunID:      runID,
+				JobID:      jobID,
+			})
+		} else {
+			out.Passing = append(out.Passing, r.Name)
 		}
 	}
 	var combined struct {
@@ -393,6 +481,8 @@ func (g githubClient) checks(ctx context.Context, revision string) (Checks, erro
 			out.Failing = append(out.Failing, Check{Name: s.Context, Conclusion: s.State, Summary: s.Description, URL: s.URL})
 		case "pending":
 			pending = true
+		case "success":
+			out.Passing = append(out.Passing, s.Context)
 		}
 	}
 	switch {
@@ -409,6 +499,7 @@ func (g githubClient) checks(ctx context.Context, revision string) (Checks, erro
 }
 
 type checkRun struct {
+	ID         int64  `json:"id"`
 	Name       string `json:"name"`
 	Status     string `json:"status"`
 	Conclusion string `json:"conclusion"`

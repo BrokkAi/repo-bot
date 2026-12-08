@@ -40,13 +40,15 @@ func releaseConfig(cfg Config) (releasebot.Config, bool) {
 	rc.Directory = filepath.Join(workspaceRoot(cfg), "release")
 	rc.StateDirectory = filepath.Join(cfg.StateDirectory, "release")
 	rc.Agent = cfg.Agent
-	rc.Verify = cfg.Verify
 	rc.InstructionFiles = cfg.InstructionFiles
 	rc.GitHub.Repo = cfg.GitHub.Repo
 	if cfg.GitHub.Host != "" {
 		rc.GitHub.Host = cfg.GitHub.Host
 	}
 	enabled := cfg.Release
+	if len(enabled.Verify) > 0 {
+		rc.Verify = enabled.Verify
+	}
 	if enabled.InitialRef != "" {
 		rc.InitialRef = enabled.InitialRef
 	}
@@ -87,6 +89,10 @@ func releaseConfig(cfg Config) (releasebot.Config, bool) {
 	}
 	if len(enabled.Assets) > 0 {
 		rc.GitHub.Assets = enabled.Assets
+	}
+	if enabled.Workflow != nil {
+		wf := *enabled.Workflow
+		rc.Workflow = &wf
 	}
 	return rc, true
 }
@@ -147,6 +153,15 @@ const releaseHistoryPages = 30
 // is what a release freezes, so a fast-moving or briefly failing branch does
 // not wait for the tip: it releases the last commit it actually proved.
 func releaseTarget(ctx context.Context, cfg Config, gh githubClient, head string) (string, error) {
+	released := ""
+	if rc, ok := releaseConfig(cfg); ok {
+		if state, err := releasebot.ReadState(rc); err == nil && state != nil {
+			released = state.Released
+		}
+	}
+	if released != "" && head == released {
+		return "", nil
+	}
 	// A head that is green, or whose repository reports no checks at all, is
 	// its own proof; anything else needs the history search below.
 	headChecks, err := gh.checks(ctx, head)
@@ -156,12 +171,6 @@ func releaseTarget(ctx context.Context, cfg Config, gh githubClient, head string
 	if headChecks.State == healthGreen || headChecks.State == healthUnreported {
 		return head, nil
 	}
-	released := ""
-	if rc, ok := releaseConfig(cfg); ok {
-		if state, err := releasebot.ReadState(rc); err == nil && state != nil {
-			released = state.Released
-		}
-	}
 	releasedAt := commitTime(ctx, cfg, released)
 	cursor := ""
 	for page := 0; page < releaseHistoryPages; page++ {
@@ -169,7 +178,7 @@ func releaseTarget(ctx context.Context, cfg Config, gh githubClient, head string
 		if err != nil {
 			return "", err
 		}
-		if commit, done := firstGreen(nodes, releasedAt); done {
+		if commit, done := firstGreen(nodes, released, releasedAt); done {
 			return commit, nil
 		}
 		if !more {
@@ -181,9 +190,12 @@ func releaseTarget(ctx context.Context, cfg Config, gh githubClient, head string
 }
 
 // firstGreen reports the first commit whose rollup is SUCCESS and whether the
-// scan is done: found, or already past the last released commit.
-func firstGreen(nodes []historyNode, releasedAt time.Time) (string, bool) {
+// scan is done: found, or already at or past the last released commit.
+func firstGreen(nodes []historyNode, released string, releasedAt time.Time) (string, bool) {
 	for _, node := range nodes {
+		if released != "" && node.OID == released {
+			return "", true
+		}
 		if !releasedAt.IsZero() {
 			if at, err := time.Parse(time.RFC3339, node.CommittedAt); err == nil && at.Before(releasedAt) {
 				return "", true
@@ -332,9 +344,12 @@ func releaseProgress(report func(Progress)) func(releasebot.Progress) {
 	}
 }
 
-// repairFailedRelease repairs the branch at its current head for the reported
-// release failure. It reports the published commit, or an empty name when
-// nothing was published.
+// repairFailedRelease repairs the failed release on its own release branch
+// (when a pending job has a work branch) so it never races or direct-pushes to
+// a protected/fast-moving default branch. If the release branch does not exist
+// on the remote yet, it repairs on top of the job's frozen target and pushes to
+// the release branch. Only when no release work branch exists does it fall back
+// to repairing the configured branch.
 func repairFailedRelease(ctx context.Context, cfg Config, log *slog.Logger) (string, error) {
 	rc, ok := releaseConfig(cfg)
 	if !ok {
@@ -345,24 +360,50 @@ func repairFailedRelease(ctx context.Context, cfg Config, log *slog.Logger) (str
 		return "", err
 	}
 	failure := "The release step did not report a reason."
-	if state != nil && state.Job != nil && state.Job.Failure != "" {
-		failure = state.Job.Failure
+	workBranch := ""
+	jobTarget := ""
+	if state != nil && state.Job != nil {
+		if state.Job.Failure != "" {
+			failure = state.Job.Failure
+		}
+		workBranch = state.Job.WorkBranch
+		jobTarget = state.Job.Target
 	}
 	clone := checkout{config: cfg}
 	if err := clone.open(ctx); err != nil {
 		return "", err
 	}
-	head, err := clone.branchHead(ctx)
-	if err != nil {
-		return "", err
+	repairBranch := cfg.Branch
+	base := ""
+	if workBranch != "" {
+		repairBranch = workBranch
+		// Fetch the release branch from origin if it has been pushed.
+		if _, fetchErr := clone.git(ctx, "fetch", "--no-tags", "origin", "+refs/heads/"+workBranch+":refs/remotes/origin/"+workBranch); fetchErr == nil {
+			if tip, revErr := clone.git(ctx, "rev-parse", "refs/remotes/origin/"+workBranch); revErr == nil && SHA(tip) {
+				base = tip
+			}
+		}
+		if base == "" && SHA(jobTarget) {
+			base = jobTarget
+		}
 	}
-	if !SHA(head) {
-		return "", errors.New("the branch head is not a revision that can be repaired")
+	if base == "" {
+		head, err := clone.branchHead(ctx)
+		if err != nil {
+			return "", err
+		}
+		base = head
 	}
-	prompt := releaseRepairPrompt(cfg, cfg.Branch, head, failure)
-	message := "Repair the cause of a failed release\n\nThe release of " + cfg.Branch + " could not complete at " + short(head) + ".\n"
-	// A pull request cannot unblock a release retry. Release escalation uses
-	// the direct verified push path even when branch repairs use PRs.
-	cfg.RepairMode = ""
-	return repairAt(ctx, cfg, head, prompt, message, false, "release", workspace.ReleaseRepair, nil, log, nil)
+	if !SHA(base) {
+		return "", errors.New("the release base is not a revision that can be repaired")
+	}
+	prompt := releaseRepairPrompt(cfg, repairBranch, base, failure)
+	message := "Repair the cause of a failed release\n\nThe release of " + repairBranch + " could not complete at " + short(base) + ".\n"
+	repairCfg := cfg
+	if workBranch != "" {
+		// Push directly to the bot-owned release work branch (never the
+		// default branch). The release engine picks up the new tip on retry.
+		repairCfg.RepairMode = ""
+	}
+	return repairOnto(ctx, repairCfg, repairBranch, base, prompt, message, false, "release", workspace.ReleaseRepair, nil, log, nil)
 }
