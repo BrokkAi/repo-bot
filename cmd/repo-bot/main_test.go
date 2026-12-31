@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -38,6 +39,37 @@ func TestWatchRejectsAnInvalidConfiguration(t *testing.T) {
 	var out, errOut bytes.Buffer
 	if err := watch(context.Background(), []string{"--config", config}, &out, &errOut); err == nil {
 		t.Fatal("an invalid configuration must be refused")
+	}
+}
+
+func TestWatchRejectsConflictingSources(t *testing.T) {
+	for _, flag := range []string{"--repo", "--data"} {
+		args := []string{"--config", "missing.json", flag, "acme/api"}
+		err := watch(context.Background(), args, &bytes.Buffer{}, &bytes.Buffer{})
+		if err == nil || !strings.Contains(err.Error(), "--config") || !strings.Contains(err.Error(), flag) {
+			t.Errorf("watch %q: expected a conflict with --config, got %v", args, err)
+		}
+	}
+}
+
+func TestWatchRejectsMalformedVerify(t *testing.T) {
+	for _, line := range []string{`run 'unfinished`, `run "unfinished`, `run arg\`} {
+		_, err := watchConfig(context.Background(), "", "acme/api", t.TempDir(), "main", line, false)
+		if err == nil || !strings.Contains(err.Error(), "--verify") {
+			t.Errorf("expected a --verify error for %q, got %v", line, err)
+		}
+	}
+}
+
+func TestWatchVerifyArguments(t *testing.T) {
+	line := `run "two words" '' pre'fix' escaped\ space "a\"b" 'C:\dir\' $HOME *.go end\\`
+	cfg, err := watchConfig(context.Background(), "", "acme/api", t.TempDir(), "main", line, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"run", "two words", "", "prefix", "escaped space", `a"b`, `C:\dir\`, "$HOME", "*.go", `end\`}
+	if !slices.Equal(cfg.Verify, want) {
+		t.Errorf("verification command = %q, want %q", cfg.Verify, want)
 	}
 }
 
