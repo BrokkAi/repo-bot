@@ -62,7 +62,7 @@ func main() {
 func watch(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("watch", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	config := fs.String("config", "", "path to a configuration file (optional with --repo)")
+	config := fs.String("config", "", "path to a configuration file (instead of --repo and --data)")
 	repo := fs.String("repo", "", "repository to work on, as owner/name (needs no configuration file)")
 	dataHome := fs.String("data", "", "directory for the checkout and state (default $REPO_BOT_DATA or ~/.local/share/repo-bot)")
 	branch := fs.String("branch", "", "branch to cover (default: the repository's default branch)")
@@ -139,6 +139,16 @@ func watch(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 // --branch, --verify and --allow-unverified override either source.
 func watchConfig(ctx context.Context, file, repo, dataHome, branch, verify string, allowUnverified bool) (repobot.Config, error) {
 	var cfg repobot.Config
+	if file != "" && repo != "" {
+		return cfg, errors.New("--config cannot be combined with --repo")
+	}
+	if file != "" && dataHome != "" {
+		return cfg, errors.New("--config cannot be combined with --data; set the directories in the file")
+	}
+	command, err := shellWords(verify)
+	if err != nil {
+		return cfg, fmt.Errorf("--verify: %w", err)
+	}
 	switch {
 	case file != "":
 		loaded, err := repobot.ReadConfig(file)
@@ -166,7 +176,7 @@ func watchConfig(ctx context.Context, file, repo, dataHome, branch, verify strin
 		cfg.Branch = branch
 	}
 	if verify != "" {
-		cfg.Verify = shellWords(verify)
+		cfg.Verify = command
 	}
 	if allowUnverified {
 		cfg.AllowUnverified = true
@@ -177,15 +187,26 @@ func watchConfig(ctx context.Context, file, repo, dataHome, branch, verify strin
 // shellWords splits a command line the way a shell would for the common cases,
 // so --verify "make check" runs make with check rather than a program named
 // "make check". Quoting is handled; expansion is deliberately not.
-func shellWords(line string) []string {
+func shellWords(line string) ([]string, error) {
 	var (
 		words   []string
 		current strings.Builder
 		quote   rune
 		started bool
+		escaped bool
 	)
 	for _, r := range line {
 		switch {
+		case escaped:
+			// Preserve backslashes before ordinary characters, e.g. in paths.
+			special := r == '\\' || r == '"' || (quote == 0 && strings.ContainsRune("' \t", r))
+			if !special {
+				current.WriteRune('\\')
+			}
+			current.WriteRune(r)
+			escaped, started = false, true
+		case r == '\\' && quote != '\'':
+			escaped = true
 		case quote != 0:
 			if r == quote {
 				quote = 0
@@ -205,10 +226,16 @@ func shellWords(line string) []string {
 			started = true
 		}
 	}
+	if escaped {
+		return nil, errors.New("trailing escape")
+	}
+	if quote != 0 {
+		return nil, fmt.Errorf("unterminated %c quote", quote)
+	}
 	if started {
 		words = append(words, current.String())
 	}
-	return words
+	return words, nil
 }
 
 // toolchainCommand exposes the packaged installers for local debugging and for

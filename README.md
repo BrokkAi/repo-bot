@@ -145,8 +145,13 @@ duty, a specific agent, instruction files, or a tight cadence.
 repo-bot watch --config repo-bot.json
 ```
 
-Flags still override the file, so `--config repo-bot.json --once` works the way
-you expect.
+Use either `--config` or `--repo`. With `--config`, set the directories in the
+file instead of passing `--data`. You can still override `--branch` and
+`--verify` or run once with `--once`.
+
+`--verify` splits quoted arguments without shell expansion. For example,
+`--verify 'make "check docs"'` passes `check docs` as one argument. Close
+each quote and double a trailing backslash outside single quotes.
 
 ### Running as a service
 
